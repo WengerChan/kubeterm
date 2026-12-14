@@ -108,6 +108,11 @@ fn main() {
         if let Ok(path) = std::env::var("KUBETERM_PROBE_OUT") {
             let _ = std::fs::write(path, &report);
         }
+        // winpty's agent converts the hidden console's screen into escape sequences on
+        // its own cadence; a child that prints and exits in the same millisecond leaves
+        // the last frame unflushed. Real sessions keep producing output, so this only
+        // matters for the probe -- but without the pause the pipe looks empty.
+        std::thread::sleep(std::time::Duration::from_secs(1));
         return;
     }
 

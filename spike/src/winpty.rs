@@ -286,7 +286,7 @@ impl WinPty {
     /// Bytes waiting in the conout pipe. Reading only when this is non-zero is what
     /// keeps the probe from blocking forever: winpty's pipe does not reach EOF just
     /// because the child exited, so a plain `read` would hang with no output.
-    pub fn available(&self) -> u32 {
+    pub fn available(&self) -> io::Result<u32> {
         let mut available = 0u32;
         let ok = unsafe {
             PeekNamedPipe(
@@ -298,13 +298,16 @@ impl WinPty {
                 std::ptr::null_mut(),
             )
         };
-        if ok == 0 { 0 } else { available }
+        if ok == 0 {
+            return Err(last_error("PeekNamedPipe on conout"));
+        }
+        Ok(available)
     }
 
     /// Reads what `available` promised, without blocking.
     pub fn read_available(&self, buffer: &mut [u8]) -> io::Result<usize> {
         let mut read = 0u32;
-        let len = buffer.len().min(self.available() as usize) as u32;
+        let len = buffer.len().min(self.available()? as usize) as u32;
         if len == 0 {
             return Ok(0);
         }
@@ -521,7 +524,10 @@ pub fn is_tty_probe(dll_path: &str, exe: &str) -> io::Result<String> {
                 print!("{}", String::from_utf8_lossy(&buffer[..n]));
                 quiet_since = std::time::Instant::now();
             }
-            Err(_) => break,
+            Err(error) => {
+                eprintln!("read from conout failed: {error}");
+                break;
+            }
         }
         // Ended, and nothing new for a moment: the rest of the drain is over.
         if code.is_some() && quiet_since.elapsed() > std::time::Duration::from_millis(150) {
