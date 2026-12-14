@@ -482,15 +482,25 @@ fn environment_block(overrides: &[(String, String)]) -> Vec<u16> {
 /// when the child exits, so `read` to EOF hangs forever with the window open and
 /// nothing printed -- the first version of this probe did exactly that.
 pub fn is_tty_probe(dll_path: &str, exe: &str) -> io::Result<String> {
+    // The child leaves its report here as well as on the pipe: a missing file means it
+    // never ran, a file means it ran and the pipe is the problem.
+    let report_path = std::env::temp_dir().join("kubeterm-tty-check.txt");
+    let _ = std::fs::remove_file(&report_path);
     let pty = WinPty::spawn(
         dll_path,
         exe,
         &["--tty-check"],
         None,
-        &[(
-            "KUBECONFIG".into(),
-            r"C:\kubeterm\clusters\prod\kubeconfig.yaml".into(),
-        )],
+        &[
+            (
+                "KUBECONFIG".into(),
+                r"C:\kubeterm\clusters\prod\kubeconfig.yaml".into(),
+            ),
+            (
+                "KUBETERM_PROBE_OUT".into(),
+                report_path.to_string_lossy().into_owned(),
+            ),
+        ],
         100,
         30,
     )?;
