@@ -49,6 +49,7 @@
 | D16 | 身份显示：tab 标题 = 连接名 + namespace；tab 左侧颜色条；每个 pane 顶部一行状态栏（连接 · context · ns · 版本） | 直接回应"不确定对着哪个集群" | 每行终端少一行高度 |
 | D17 | CI（Windows）出绿色 zip，解压即用，不写注册表、不需要管理员 | 跳板机上通常没有安装权限 | 无自动更新、无签名（v1） |
 | D18 | 发布构建一律 `-C target-feature=+crt-static`（静态链接 CRT） | 目标机上没有 VC++ 运行库，动态链接的 exe 直接 `0xC0000135` | 包体略大；换编译器或升级 Rust 时要确认该目标仍支持静态 CRT |
+| D19 | 一个 kubeconfig 里多个 context 时，会话启动时派生一份临时 kubeconfig，钉住 `current-context` 与默认 namespace | `helm`、`k9s`、脚本看到的都是同一个集群；配置目录里的原文件不被改写 | 多一个临时文件的生命周期；相对路径要处理（见 §7.1） |
 
 ## 5. 形态
 
@@ -108,12 +109,14 @@
 
 会话创建时，把该连接的 kubeconfig 交给子进程：`KUBECONFIG=<.kubeterm/clusters/<slug>/kubeconfig.yaml>`。
 
-**待定**：如果一个 kubeconfig 里有多个 context，需要把"这个 tab 的 context"钉住。两个候选：
+**决定 (D19)**：会话启动时派生一份临时 kubeconfig，把它钉在这个 tab 的 context 上。
 
-- (a) 会话启动时生成一份派生的 kubeconfig（copy + 设置 `current-context` 与默认 namespace）到临时目录，`KUBECONFIG` 指向它。任何工具（helm、k9s、脚本）都看到同一个集群；仓库里的原文件不被改。
-- (b) 用 shell 函数包一层 `kubectl` 注入 `--context`。只对 kubectl 生效，`helm` / `k9s` 看不到。
+- 读 `.kubeterm/clusters/<slug>/kubeconfig.yaml`，把 `current-context` 设成连接选定的 context，并把该 context 的 `namespace` 设成连接的默认 namespace。
+- **派生文件写在原文件旁边**（`.kubeterm/clusters/<slug>/.session-<id>.yaml`，gitignore），不要写到 `%TEMP%`。原因：kubeconfig 里的 `certificate-authority`、`client-certificate` 常是**相对路径**，换个目录就失效；同目录派生是最省事的解法，也避免我们去做路径重写。
+- `KUBECONFIG` 指向派生文件；会话结束时删除，启动时再扫一遍残留（进程被杀时会留下）。
+- 原文件不动，所以 `git status` 永远干净，也不会因为客户端改写而和别人的版本冲突。
 
-倾向 (a)，代价是多一个临时文件的生命周期管理（会话结束删除）。**这条需要在实现前确认。**
+为什么不选"包一层 `kubectl --context`"：那只有 `kubectl` 生效，`helm`、`k9s`、`kubectl` 插件和用户脚本都看不到；而"会话身份"必须是整个 shell 环境的属性，不是某一条命令的参数。
 
 ### 7.2 kubectl 版本
 
