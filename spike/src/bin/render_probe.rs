@@ -278,7 +278,9 @@ impl eframe::App for Probe {
                 Phase::Done => Phase::Done,
             };
             self.finish_phase(next);
-        } else if self.current.frames > 0 || self.phase == Phase::Done {
+        } else if self.phase != Phase::Done {
+            // Every frame but the one that closed the previous phase: the probe used to
+            // require `frames > 0` here, which meant it counted nothing at all.
             self.current.frames += 1;
             self.current.dt_ms.push(dt);
         }
@@ -316,7 +318,14 @@ impl eframe::App for Probe {
             );
         }
 
-        ctx.request_repaint();
+        // A real client repaints when something changes, not as fast as the CPU allows.
+        // Only the flood phase asks for a frame every turn of the loop.
+        match self.phase {
+            Phase::Idle => ctx.request_repaint_after(Duration::from_millis(100)),
+            Phase::Typing => ctx.request_repaint_after(Duration::from_millis(16)),
+            Phase::Flood => ctx.request_repaint(),
+            Phase::Done => {}
+        }
 
         if self.phase == Phase::Done && !self.reported {
             self.reported = true;
