@@ -1,23 +1,32 @@
-//! P3, second attempt: the same measurement on the CPU rasteriser.
+//! P3: the CPU rasteriser, this time with a window loop of our own.
 //!
-//! The first probe (render_probe) asked wgpu and glow for a window and got neither:
-//! dx12 found no adapters and the GL driver is 1.1, so on Server 2016 over RDP there
-//! is no GPU path at all. This binary paints the same 200x50 grid through
-//! `egui_software_backend` (MIT/Apache), which writes pixels on the CPU and hands
-//! them to the window with softbuffer (GDI on Windows).
+//! The first CPU probe used `egui_software_backend`'s winit runner and measured 99%
+//! CPU in every phase, idle included: that runner calls `request_redraw()` as soon as
+//! it sees a `request_repaint_after`, without waiting for the deadline, so idle spun at
+//! 121 fps. The window loop below honours the deadline, and adds the other half of the
+//! optimisation: the flood phase runs once uncapped and once capped at 30 fps, so the
+//! report shows what the cap buys.
 //!
-//! Same three phases, same thresholds, same report file.
+//! Four five-second phases: idle, typing, flood (uncapped), flood30 (cap).
+//! The rasteriser is egui_software_backend 0.0.3 (MIT OR Apache-2.0), used as a
+//! library; winit, egui-winit and softbuffer are wired together here.
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::text::{LayoutJob, TextFormat};
-use egui_software_backend::{App, SoftwareBackend, SoftwareBackendAppConfiguration};
+use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
+use winit::application::ApplicationHandler;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::window::{Window, WindowId};
 
 const COLS: usize = 200;
 const ROWS: usize = 50;
 const FONT_SIZE: f32 = 13.0;
 const PHASE: Duration = Duration::from_secs(5);
+const FLOOD_CAP: Duration = Duration::from_millis(33);
 
 const P95_MS: f32 = 25.0;
 const SLOW_FRAME_PCT: f32 = 1.0;
@@ -28,6 +37,7 @@ enum Phase {
     Idle,
     Typing,
     Flood,
+    Flood30,
     Done,
 }
 
@@ -37,7 +47,18 @@ impl Phase {
             Phase::Idle => "idle",
             Phase::Typing => "typing",
             Phase::Flood => "flood",
+            Phase::Flood30 => "flood30",
             Phase::Done => "done",
+        }
+    }
+
+    fn next(self) -> Phase {
+        match self {
+            Phase::Idle => Phase::Typing,
+            Phase::Typing => Phase::Flood,
+            Phase::Flood => Phase::Flood30,
+            Phase::Flood30 => Phase::Done,
+            Phase::Done => Phase::Done,
         }
     }
 }
@@ -52,7 +73,13 @@ struct Stats {
 
 impl Stats {
     fn new(name: &'static str) -> Stats {
-        Stats { name, frames: 0, dt_ms: Vec::new(), cpu: Duration::ZERO, wall: Duration::ZERO }
+        Stats {
+            name,
+            frames: 0,
+            dt_ms: Vec::new(),
+            cpu: Duration::ZERO,
+            wall: Duration::ZERO,
+        }
     }
 
     fn pct(&self, p: f32) -> f32 {
@@ -124,7 +151,7 @@ impl Probe {
                     self.push_line();
                 }
             }
-            Phase::Flood => self.push_line(),
+            Phase::Flood | Phase::Flood30 => self.push_line(),
             Phase::Done => {}
         }
     }
@@ -147,12 +174,136 @@ impl Probe {
         self.phase_start = Instant::now();
     }
 
+    /// Called once per frame, before drawing. Advances the phase clock and records
+    /// the frame time of the frame just drawn.
+    fn tick(&mut self, now: Instant) {
+        let dt = now.duration_since(self.last_frame).as_secs_f32() * 1000.0;
+        self.last_frame = now;
+
+        if self.phase != Phase::Done && self.phase_start.elapsed() >= PHASE {
+            self.finish_phase(self.phase.next());
+        } else if self.phase != Phase::Done {
+            self.current.frames += 1;
+            self.current.dt_ms.push(dt);
+        }
+
+        let elapsed_ms = self.started.elapsed().as_millis() as u64;
+        self.advance(elapsed_ms / 16);
+    }
+
+    /// The repaint cadence this phase asks for.
+    fn repaint_after(&self) -> Duration {
+        match self.phase {
+            // A blinking caret is the only thing that changes; one frame a second is
+            // plenty and is what keeps idle near zero.
+            Phase::Idle => Duration::from_millis(500),
+            // A keypress must be painted now; 60 Hz is the ceiling.
+            Phase::Typing => Duration::from_millis(16),
+            // As fast as a frame can be drawn.
+            Phase::Flood => Duration::ZERO,
+            // The optimisation under test: at most 30 frames a second.
+            Phase::Flood30 => FLOOD_CAP,
+            Phase::Done => Duration::from_secs(3600),
+        }
+    }
+
+    fn draw(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let rect = ui.max_rect();
+        ui.painter()
+            .rect_filled(rect, 0.0, egui::Color32::from_rgb(12, 12, 14));
+        if self.dirty || self.galleys.iter().any(|galley| galley.is_none()) {
+            self.rebuild_galleys(&ctx);
+            self.dirty = false;
+        }
+        let origin = rect.min;
+        let row_height = FONT_SIZE * 1.45;
+        for (row, galley) in self.galleys.iter().enumerate() {
+            if let Some(galley) = galley {
+                let y = origin.y + row as f32 * row_height;
+                ui.painter().galley(
+                    egui::pos2(origin.x + 6.0, y),
+                    galley.clone(),
+                    egui::Color32::WHITE,
+                );
+            }
+        }
+        let caret_x = origin.x + 6.0 + (COLS as f32 * 7.8);
+        if (self.started.elapsed().as_millis() / 500) % 2 == 0 {
+            let y = origin.y + (ROWS - 1) as f32 * row_height;
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(egui::pos2(caret_x, y), egui::vec2(7.0, row_height)),
+                0.0,
+                egui::Color32::from_rgb(220, 220, 220),
+            );
+        }
+        let _ = ctx;
+    }
+
+    fn rebuild_galleys(&mut self, ctx: &egui::Context) {
+        self.galleys.clear();
+        let font = egui::FontId::monospace(FONT_SIZE);
+        let dim = egui::Color32::from_rgb(120, 120, 130);
+        let info = egui::Color32::from_rgb(140, 200, 255);
+        let warn = egui::Color32::from_rgb(240, 200, 120);
+        let error = egui::Color32::from_rgb(240, 130, 130);
+        let text = egui::Color32::from_rgb(210, 210, 210);
+        for line in &self.lines {
+            let mut job = LayoutJob::default();
+            job.wrap.max_width = f32::INFINITY;
+            let split = byte_at_char(line, 9);
+            let level_end = byte_at_char(line, 14);
+            job.append(
+                &line[..split],
+                0.0,
+                TextFormat {
+                    font_id: font.clone(),
+                    color: dim,
+                    ..Default::default()
+                },
+            );
+            let level_color = if level_end > split && line[split..level_end].contains("ERROR") {
+                error
+            } else if level_end > split && line[split..level_end].contains("WARN") {
+                warn
+            } else {
+                info
+            };
+            job.append(
+                &line[split..level_end],
+                0.0,
+                TextFormat {
+                    font_id: font.clone(),
+                    color: level_color,
+                    ..Default::default()
+                },
+            );
+            job.append(
+                &line[level_end..],
+                0.0,
+                TextFormat {
+                    font_id: font.clone(),
+                    color: text,
+                    ..Default::default()
+                },
+            );
+            let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
+            self.galleys.push(Some(galley));
+        }
+    }
+
     fn report(&mut self) -> String {
         let mut out = String::new();
-        out.push_str("kubeterm render probe (cpu rasteriser)\n");
-        out.push_str("backend   : egui_software_backend 0.0.3 + softbuffer (GDI)\n");
-        out.push_str(&format!("grid      : {COLS}x{ROWS} @ {FONT_SIZE}px monospace\n"));
-        out.push_str(&format!("elapsed   : {:.1}s\n\n", self.started.elapsed().as_secs_f32()));
+        out.push_str("kubeterm render probe (cpu rasteriser, our own window loop)\n");
+        out.push_str("backend   : egui_software_backend 0.0.3 rasteriser + softbuffer (GDI)\n");
+        out.push_str("cadence   : deadline honoured; flood uncapped vs capped at 30 fps\n");
+        out.push_str(&format!(
+            "grid      : {COLS}x{ROWS} @ {FONT_SIZE}px monospace\n"
+        ));
+        out.push_str(&format!(
+            "elapsed   : {:.1}s\n\n",
+            self.started.elapsed().as_secs_f32()
+        ));
         out.push_str(&format!(
             "{:<8} {:>6} {:>7} {:>7} {:>7} {:>7} {:>9} {:>7} {:>7}\n",
             "phase", "frames", "p50", "p95", "p99", "max", ">16.7ms", ">33ms", "cpu"
@@ -171,18 +322,27 @@ impl Probe {
                 stats.share_over(33.3),
                 stats.cpu_pct(),
             ));
-            if stats.name == "flood" {
+            if stats.name == "flood" || stats.name == "flood30" {
                 if stats.pct(0.95) > P95_MS {
-                    failed.push(format!("p95 {:.1}ms > {P95_MS}ms", stats.pct(0.95)));
+                    failed.push(format!(
+                        "{} p95 {:.1}ms > {P95_MS}ms",
+                        stats.name,
+                        stats.pct(0.95)
+                    ));
                 }
                 if stats.share_over(33.3) > SLOW_FRAME_PCT {
                     failed.push(format!(
-                        "{:.1}% of frames > 33ms (limit {SLOW_FRAME_PCT}%)",
+                        "{} {:.1}% of frames > 33ms (limit {SLOW_FRAME_PCT}%)",
+                        stats.name,
                         stats.share_over(33.3)
                     ));
                 }
                 if stats.cpu_pct() > CPU_PCT {
-                    failed.push(format!("cpu {:.0}% > {CPU_PCT}%", stats.cpu_pct()));
+                    failed.push(format!(
+                        "{} cpu {:.0}% > {CPU_PCT}%",
+                        stats.name,
+                        stats.cpu_pct()
+                    ));
                 }
             }
         }
@@ -211,126 +371,196 @@ fn synthetic_line(row: usize, seq: u64) -> String {
 }
 
 fn byte_at_char(text: &str, chars: usize) -> usize {
-    text.char_indices().nth(chars).map(|(at, _)| at).unwrap_or(text.len())
+    text.char_indices()
+        .nth(chars)
+        .map(|(at, _)| at)
+        .unwrap_or(text.len())
 }
 
-impl Probe {
-    fn rebuild_galleys(&mut self, ctx: &egui::Context) {
-        self.galleys.clear();
-        let font = egui::FontId::monospace(FONT_SIZE);
-        let dim = egui::Color32::from_rgb(120, 120, 130);
-        let info = egui::Color32::from_rgb(140, 200, 255);
-        let warn = egui::Color32::from_rgb(240, 200, 120);
-        let error = egui::Color32::from_rgb(240, 130, 130);
-        let text = egui::Color32::from_rgb(210, 210, 210);
-        for line in &self.lines {
-            let mut job = LayoutJob::default();
-            job.wrap.max_width = f32::INFINITY;
-            let split = byte_at_char(line, 9);
-            let level_end = byte_at_char(line, 14);
-            job.append(
-                &line[..split],
-                0.0,
-                TextFormat { font_id: font.clone(), color: dim, ..Default::default() },
-            );
-            let level_color = if level_end > split && line[split..level_end].contains("ERROR") {
-                error
-            } else if level_end > split && line[split..level_end].contains("WARN") {
-                warn
-            } else {
-                info
-            };
-            job.append(
-                &line[split..level_end],
-                0.0,
-                TextFormat { font_id: font.clone(), color: level_color, ..Default::default() },
-            );
-            job.append(
-                &line[level_end..],
-                0.0,
-                TextFormat { font_id: font.clone(), color: text, ..Default::default() },
-            );
-            let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
-            self.galleys.push(Some(galley));
+/// The window, its egui state, and the frame buffer. Created in `resumed`.
+struct Running {
+    window: Arc<Window>,
+    surface: softbuffer::Surface<Arc<Window>, Arc<Window>>,
+    egui_ctx: egui::Context,
+    egui_state: egui_winit::State,
+    render: EguiSoftwareRender,
+    probe: Probe,
+    next_frame: Instant,
+}
+
+struct Loop {
+    running: Option<Running>,
+}
+
+impl Running {
+    fn paint(&mut self) {
+        let size = self.window.inner_size();
+        let width = NonZeroU32::new(size.width).unwrap_or(NonZeroU32::new(1).unwrap());
+        let height = NonZeroU32::new(size.height).unwrap_or(NonZeroU32::new(1).unwrap());
+        if self.surface.resize(width, height).is_err() {
+            return;
+        }
+        let Ok(mut buffer) = self.surface.buffer_mut() else {
+            return;
+        };
+        let (w, h) = (width.get() as usize, height.get() as usize);
+
+        let raw_input = self.egui_state.take_egui_input(&self.window);
+        let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
+            self.probe.draw(ui);
+        });
+        self.egui_state
+            .handle_platform_output(&self.window, full_output.platform_output);
+        let paint_jobs = self
+            .egui_ctx
+            .tessellate(full_output.shapes, full_output.pixels_per_point);
+
+        let bytes: &mut [[u8; 4]] = bytemuck::cast_slice_mut(&mut buffer);
+        let mut buffer_ref = BufferMutRef::new(bytes, w, h);
+        self.render.render(
+            &mut buffer_ref,
+            &paint_jobs,
+            &full_output.textures_delta,
+            full_output.pixels_per_point,
+        );
+        let _ = buffer.present();
+
+        // The next frame is due when egui says, or when this phase's own cadence says,
+        // whichever is earlier. This is the whole point of owning the loop.
+        let egui_delay = full_output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|output| output.repaint_delay)
+            .unwrap_or(Duration::from_secs(1));
+        let delay = egui_delay.min(self.probe.repaint_after());
+        self.next_frame = Instant::now() + delay;
+        if delay.is_zero() {
+            self.window.request_redraw();
         }
     }
 }
 
-impl App for Probe {
-    fn ui(&mut self, ui: &mut egui::Ui, _backend: &mut SoftwareBackend) {
-        let ctx = ui.ctx().clone();
-        let now = Instant::now();
-        let dt = now.duration_since(self.last_frame).as_secs_f32() * 1000.0;
-        self.last_frame = now;
-
-        let in_phase = self.phase_start.elapsed();
-        if self.phase != Phase::Done && in_phase >= PHASE {
-            let next = match self.phase {
-                Phase::Idle => Phase::Typing,
-                Phase::Typing => Phase::Flood,
-                Phase::Flood => Phase::Done,
-                Phase::Done => Phase::Done,
-            };
-            self.finish_phase(next);
-        } else if self.phase != Phase::Done {
-            // Every frame but the one that closed the previous phase: the probe used to
-            // require `frames > 0` here, which meant it counted nothing at all.
-            self.current.frames += 1;
-            self.current.dt_ms.push(dt);
+impl ApplicationHandler for Loop {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.running.is_some() {
+            return;
         }
-
-        let tick = (self.started.elapsed().as_millis() / 16) as u64;
-        self.advance(tick);
-
-        let rect = ui.max_rect();
-        ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(12, 12, 14));
-        if self.dirty || self.galleys.iter().any(|galley| galley.is_none()) {
-            self.rebuild_galleys(&ctx);
-            self.dirty = false;
-        }
-        let origin = rect.min;
-        let row_height = FONT_SIZE * 1.45;
-        for (row, galley) in self.galleys.iter().enumerate() {
-            if let Some(galley) = galley {
-                let y = origin.y + row as f32 * row_height;
-                ui.painter().galley(
-                    egui::pos2(origin.x + 6.0, y),
-                    galley.clone(),
-                    egui::Color32::WHITE,
+        let attributes = Window::default_attributes()
+            .with_title("kubeterm render probe (cpu)")
+            .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 800.0));
+        let window = match event_loop.create_window(attributes) {
+            Ok(window) => Arc::new(window),
+            Err(error) => {
+                let report = format!(
+                    "kubeterm render probe (cpu rasteriser)\nverdict: FAIL (window did not open: {error})\n"
                 );
+                eprintln!("{report}");
+                let path = std::env::temp_dir().join("kubeterm-render-probe-cpu.txt");
+                let _ = std::fs::write(&path, &report);
+                event_loop.exit();
+                return;
             }
+        };
+        let context = match softbuffer::Context::new(window.clone()) {
+            Ok(context) => context,
+            Err(error) => {
+                eprintln!("softbuffer context failed: {error}");
+                event_loop.exit();
+                return;
+            }
+        };
+        let surface = match softbuffer::Surface::new(&context, window.clone()) {
+            Ok(surface) => surface,
+            Err(error) => {
+                eprintln!("softbuffer surface failed: {error}");
+                event_loop.exit();
+                return;
+            }
+        };
+        let egui_ctx = egui::Context::default();
+        let egui_state = egui_winit::State::new(
+            egui_ctx.clone(),
+            egui::ViewportId::ROOT,
+            &window,
+            None,
+            None,
+            None,
+        );
+        let render = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
+        let probe = Probe::new();
+        self.running = Some(Running {
+            window,
+            surface,
+            egui_ctx,
+            egui_state,
+            render,
+            probe,
+            next_frame: Instant::now(),
+        });
+        if let Some(running) = &self.running {
+            running.window.request_redraw();
         }
-        let caret_x = origin.x + 6.0 + (COLS as f32 * 7.8);
-        if (self.started.elapsed().as_millis() / 500) % 2 == 0 {
-            let y = origin.y + (ROWS - 1) as f32 * row_height;
-            ui.painter().rect_filled(
-                egui::Rect::from_min_size(egui::pos2(caret_x, y), egui::vec2(7.0, row_height)),
-                0.0,
-                egui::Color32::from_rgb(220, 220, 220),
-            );
-        }
+    }
 
-        // A real client repaints when something changes, not as fast as the CPU allows.
-        // Only the flood phase asks for a frame every turn of the loop.
-        match self.phase {
-            Phase::Idle => ctx.request_repaint_after(Duration::from_millis(100)),
-            Phase::Typing => ctx.request_repaint_after(Duration::from_millis(16)),
-            Phase::Flood => ctx.request_repaint(),
-            Phase::Done => {}
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        if running.window.id() != window_id {
+            return;
         }
+        if matches!(event, WindowEvent::RedrawRequested) {
+            running.probe.tick(Instant::now());
+            running.paint();
+            if running.probe.phase == Phase::Done && !running.probe.reported {
+                running.probe.reported = true;
+                let report = running.probe.report();
+                let path = std::env::temp_dir().join("kubeterm-render-probe-cpu.txt");
+                let _ = std::fs::write(&path, &report);
+                print!("{report}");
+                use std::io::Write as _;
+                let _ = std::io::stdout().flush();
+                println!("report written to {}", path.display());
+                event_loop.exit();
+            }
+            return;
+        }
+        if matches!(event, WindowEvent::CloseRequested) {
+            event_loop.exit();
+            return;
+        }
+        let response = running.egui_state.on_window_event(&running.window, &event);
+        if response.repaint {
+            running.window.request_redraw();
+        }
+        let _ = event_loop;
+    }
 
-        if self.phase == Phase::Done && !self.reported {
-            self.reported = true;
-            let report = self.report();
-            let path = std::env::temp_dir().join("kubeterm-render-probe-cpu.txt");
-            let _ = std::fs::write(&path, &report);
-            print!("{report}");
-            use std::io::Write as _;
-            let _ = std::io::stdout().flush();
-            println!("report written to {}", path.display());
-            // The backend has no "close this window" command; the process is the probe.
-            std::process::exit(0);
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        if running.probe.phase == Phase::Done {
+            if !running.probe.reported {
+                running.probe.reported = true;
+                let report = running.probe.report();
+                let path = std::env::temp_dir().join("kubeterm-render-probe-cpu.txt");
+                let _ = std::fs::write(&path, &report);
+                print!("{report}");
+                println!("report written to {}", path.display());
+            }
+            event_loop.exit();
+            return;
         }
+        if Instant::now() >= running.next_frame {
+            running.window.request_redraw();
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(running.next_frame));
     }
 }
 
@@ -359,7 +589,13 @@ fn read_cpu_time() -> Duration {
         let mut kernel = FileTime { low: 0, high: 0 };
         let mut user = FileTime { low: 0, high: 0 };
         let ok = unsafe {
-            GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user)
+            GetProcessTimes(
+                GetCurrentProcess(),
+                &mut created,
+                &mut exited,
+                &mut kernel,
+                &mut user,
+            )
         };
         if ok == 0 {
             return Duration::ZERO;
@@ -375,16 +611,16 @@ fn read_cpu_time() -> Duration {
 }
 
 fn main() {
-    let settings = SoftwareBackendAppConfiguration::new()
-        .title(Some("kubeterm render probe (cpu)".to_string()))
-        .inner_size(Some(egui::vec2(1280.0, 800.0)));
-    if let Err(error) = egui_software_backend::run_app_with_software_backend(settings, |_ctx| Probe::new()) {
-        let report = format!(
-            "kubeterm render probe (cpu rasteriser)\nbackend   : egui_software_backend 0.0.3\nverdict: FAIL (window did not open: {error})\n"
-        );
-        eprintln!("{report}");
-        let path = std::env::temp_dir().join("kubeterm-render-probe-cpu.txt");
-        let _ = std::fs::write(&path, &report);
+    let event_loop = match EventLoop::new() {
+        Ok(event_loop) => event_loop,
+        Err(error) => {
+            eprintln!("event loop failed: {error}");
+            std::process::exit(1);
+        }
+    };
+    let mut app = Loop { running: None };
+    if let Err(error) = event_loop.run_app(&mut app) {
+        eprintln!("event loop failed: {error}");
         std::process::exit(1);
     }
 }

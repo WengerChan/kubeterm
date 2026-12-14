@@ -5,6 +5,11 @@ edition = "2021"
 publish = false
 
 [dependencies]
-# The backend's own egui, so the types match; eframe 0.38 lives in the other crate.
+# Pinned to the backend's egui. The rasteriser is MIT/Apache; the window loop below
+# is ours so the repaint cadence is ours.
 egui = "0.34"
-egui_software_backend = { version = "0.0.3", features = ["winit"] }
+egui_software_backend = { version = "0.0.3", default-features = false, features = ["std"] }
+egui-winit = "0.34"
+winit = "0.30"
+softbuffer = "0.4"
+bytemuck = "1"
