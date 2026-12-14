@@ -6,7 +6,7 @@
 |---|---|---|
 | P1 | `alacritty_terminal` 能不能把 kubectl 那种字节流解析成可渲染的单元格网格（含颜色、宽字符、滚动） | ✅ 已在本机（macOS）跑通，5 个断言全绿 |
 | P2 | winpty 能不能在 Server 2016 上给子进程一个真 TTY，并注入我们的 `KUBECONFIG` | ✅ 已在目标机（build 14393，session 0）跑通；CI 的 windows-2022 也绿 |
-| P3 | egui 在 RDP 会话里刷新一个满屏滚动的终端够不够快 | ⚠️ GPU 两条路都失败（wgpu 无适配器、OpenGL 只有 1.1）；CPU 光栅探针测量中 |
+| P3 | egui 在 RDP 会话里刷新一个满屏滚动的终端够不够快 | ⚠️ GPU 两条路都失败；CPU 光栅能跑（帧时间达标）但刷屏时吃满一核 |
 
 P2 和 P3 都需要那台服务器，这正是这份文档的作用：把"要跑什么、看到什么算过"写死，避免在实现期才发现地基不对。
 
@@ -185,7 +185,30 @@ verdict: FAIL (window did not open: egui_glow: OpenGL: egui_glow requires opengl
 
 用 `egui_software_backend` 做了 CPU 版探针（`spike/cpu-probe`，独立 crate，钉 egui 0.34），阶段与判据与 GPU 版完全一致，输出 `%TEMP%\kubeterm-render-probe-cpu.txt`。
 
-**待跑**：在 2016 的 RDP 会话里双击 `run-cpu-probe.bat`。
+**结果（2016 RDP，1280×800，1280 宽 200 列 50 行等宽网格）：**
+
+```
+phase    frames     p50     p95     p99     max   >16.7ms   >33ms     cpu
+idle        607     8.2    10.1    13.3    29.1      0.5%    0.0%     99%
+typing      597     7.8    16.0    21.6    32.0      5.0%    0.0%     96%
+flood       299    16.7    19.7    20.6    21.6     50.8%    0.0%     99%
+verdict: FAIL (cpu 99% > 50%)
+```
+
+**怎么读。** 帧时间这条是达标的：flood 阶段 p95 = 19.7ms、没有一帧超过 33ms，也就是满屏刷屏时能维持约 60fps。CPU 那条是 99%，但这**不是光栅器慢**——`egui_software_backend` 的 winit 循环在收到 `request_repaint_after(100ms)` 时核对完 pass 号就立刻 `request_redraw()`，没等 `when`，于是 idle 也被拉成 121fps（607 帧 / 5 秒）满速重绘。按每阶段帧成本折算（idle 8.2ms、typing 8.1ms、flood 16.6ms），把节流修好后应当是：idle ≈ 8%、typing ≈ 48%、**flood ≈ 100%**。
+
+所以结论是两条：
+
+1. CPU 光栅在这类机器上**能跑**，帧时间达标；
+2. 但**满屏刷屏时吃满一个核**；而且要自己写窗口循环（它既没有节流，也不支持多窗口——而我们要的 Chrome 式拖标签需要它）。
+
+**下一步选择**（留给设计决定）：
+
+- 接受：日志刷屏时一核打满，简单。
+- 优化：刷屏时限到 30fps、按行做 damage（滚动时只重绘滚动进去的那几行、其余 blit 平移）、缓存每行的 tessellation。预计能把 flood 的 CPU 降到 1/3 以下。
+- 顺带：自己写窗口循环 + 用 `egui_software_backend` 的 MIT 光栅器，不再依赖那个不节流的 runner（也是多窗口的前提）。
+
+**调度说明**：这次是 WinRM 里建的计划任务，带 `/it` 跑在 session 2 的交互会话里（`schtasks /run`），所以没让你双击。
 
 ### 旧记录：原计划的测法
 

@@ -175,7 +175,8 @@ v1 先把"拖出窗口 = 新窗口"做可靠，"精确落进另一个窗口的 t
 |---|---|---|
 | ~~winpty 在 2016 上拿不到可用 TTY~~ | 已验证通过（P2） | —— 风险关闭 |
 | 全屏程序（vim/less/`kubectl edit`）在 winpty 下的交互与 resize 重绘 | 实现期第一次真实 `exec -it` | 若体验不可接受，改用"外部 conhost 窗口"承载全屏程序 |
-| ~~egui + wgpu 在 RDP 下刷新满屏滚动不够快~~ | 已测：RDP 下 wgpu 无适配器、glow 只有 OpenGL 1.1 | 已转 CPU 光栅；真正待验的是 CPU 光栅的帧时间 |
+| ~~egui + wgpu 在 RDP 下刷新满屏滚动不够快~~ | 已测：RDP 下 wgpu 无适配器、glow 只有 OpenGL 1.1 | 已转 CPU 光栅 |
+| CPU 光栅刷屏时吃满一个核 | spike P3 已测（flood ≈ 100% 单核，帧时间达标） | 限帧 / 按行 damage / 缓存 tessellation；见 spike/SPIKE.md |
 | 跨窗口拖标签判定不稳 | 实现期 | 只用"拖出 = 新窗口" |
 | BusyBox ash 缺少团队依赖的某个工具 | 使用期 | 丢进 `tools/`；或改用 Git Bash（改配置即可） |
 | 凭据随 git 扩散 | 长期 | 逐连接开关 + 本地 DPAPI 加密 |
