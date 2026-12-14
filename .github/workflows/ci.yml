@@ -34,8 +34,13 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # Static CRT: a default MSVC build imports vcruntime140.dll, and the target
+      # Server 2016 has no VC++ redistributable. A green zip has to run on a machine
+      # nobody installed anything on.
       - name: build the winpty probe
         shell: bash
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
         run: |
           set -o pipefail
           cargo build --release --bin winpty_probe 2>&1 | tee build.log
