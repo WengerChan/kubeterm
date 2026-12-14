@@ -475,3 +475,5 @@ fn main() {
         std::process::exit(1);
     }
 }
+
+// Cache warm-up check: a comment-only change should rebuild one crate, not five hundred.
