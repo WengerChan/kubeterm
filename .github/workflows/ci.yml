@@ -4,6 +4,10 @@ name: ci
 # The probe deliberately uses winpty anyway, so a green run proves the winpty client
 # works, not that it works on Server 2016. That last check is a manual run of the same
 # exe on the target machine (see spike/SPIKE.md).
+#
+# Two jobs on purpose: `probe` builds and publishes the exe even when `checks` (fmt,
+# unit tests) is red, so a broken style check cannot hide the binary we need to test
+# with. It also keeps the failure domains readable.
 on:
   push:
     branches: [main]
@@ -14,7 +18,7 @@ permissions:
   contents: write
 
 jobs:
-  windows:
+  probe:
     runs-on: windows-latest
     defaults:
       run:
@@ -23,14 +27,6 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-
-      - name: formatting
-        run: cargo fmt --check
-
-      - name: P1 - VT parsing and grid (5 tests)
-        run: cargo test --bin term-probe
 
       - name: build the winpty probe
         run: cargo build --release --bin winpty_probe
@@ -82,3 +78,21 @@ jobs:
           if ($out -notmatch 'stdin_is_console=1') { throw 'the child did not get a console on stdin' }
           if ($out -notmatch 'size=100x30')       { throw 'the initial size did not reach the child' }
           if ($out -notmatch 'kubeconfig=C:\\kubeterm\\clusters\\prod') { throw 'KUBECONFIG was not injected' }
+
+  checks:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: spike
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: formatting
+        run: cargo fmt --check
+
+      - name: P1 - VT parsing and grid (5 tests)
+        run: cargo test --bin term-probe
