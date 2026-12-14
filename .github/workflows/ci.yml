@@ -29,20 +29,25 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: build the winpty probe
-        run: cargo build --release --bin winpty_probe
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build --release --bin winpty_probe 2>&1 | tee build.log
 
       # The repo is private and a hosted runner has no way to hand us the exe without a
-      # token, so the build publishes it to a throwaway branch. Fetching it is then just
-      # `git fetch origin probe-bin`, with the same SSH key that already pushes here.
-      - name: publish the probe to the probe-bin branch
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      # token, so the build publishes whatever it has to a throwaway branch: the exe when
+      # the build worked, the log either way. Fetching it is then `git fetch origin
+      # probe-bin`, over the same SSH key that already pushes here.
+      - name: publish the build (exe and log) to the probe-bin branch
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/publish" && cd "$RUNNER_TEMP/publish"
-          cp "$GITHUB_WORKSPACE/spike/target/release/winpty_probe.exe" .
+          cp "$GITHUB_WORKSPACE/spike/build.log" . 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE/spike/target/release/winpty_probe.exe" . 2>/dev/null || true
           git init -q -b probe-bin
-          git add winpty_probe.exe
-          git -c user.name="kubeterm ci" -c user.email="ci@kubeterm.invalid" commit -qm "probe build ${GITHUB_SHA:0:7}"
+          git add -A
+          git -c user.name="kubeterm ci" -c user.email="ci@kubeterm.invalid" commit -qm "probe build ${GITHUB_SHA:0:7}" || true
           git push -q --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" probe-bin
 
       - name: fetch winpty (MIT)
