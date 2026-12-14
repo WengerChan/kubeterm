@@ -47,6 +47,16 @@ jobs:
           Copy-Item $agent.FullName target\release\
           Get-ChildItem target\release\winpty* | Select-Object Name, Length
 
+      - name: upload the probe for the Server 2016 run
+        uses: actions/upload-artifact@v4
+        with:
+          name: winpty-probe
+          path: |
+            spike/target/release/winpty_probe.exe
+            spike/target/release/winpty.dll
+            spike/target/release/winpty-agent.exe
+          if-no-files-found: error
+
       - name: P2 - winpty hands the child a real TTY
         shell: pwsh
         run: |
