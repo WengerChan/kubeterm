@@ -185,28 +185,39 @@ verdict: FAIL (window did not open: egui_glow: OpenGL: egui_glow requires opengl
 
 用 `egui_software_backend` 做了 CPU 版探针（`spike/cpu-probe`，独立 crate，钉 egui 0.34），阶段与判据与 GPU 版完全一致，输出 `%TEMP%\kubeterm-render-probe-cpu.txt`。
 
-**结果（2016 RDP，1280×800，1280 宽 200 列 50 行等宽网格）：**
+**结果（2016 RDP，1280×800，200 列 × 50 行等宽网格，2026-12-14）：**
 
 ```
 phase    frames     p50     p95     p99     max   >16.7ms   >33ms     cpu
-idle        607     8.2    10.1    13.3    29.1      0.5%    0.0%     99%
-typing      597     7.8    16.0    21.6    32.0      5.0%    0.0%     96%
-flood       299    16.7    19.7    20.6    21.6     50.8%    0.0%     99%
-verdict: FAIL (cpu 99% > 50%)
+idle         15   500.9   501.9   502.1   502.1     73.3%   66.7%      3%
+         work ms p50: layout   7.6  ui   1.0  raster   6.5 | work p95: raster   8.3
+typing      290    16.7    19.1    21.7    27.5     51.7%    0.0%     53%
+         work ms p50: layout   0.8  ui   0.9  raster   7.4 | work p95: raster  16.0
+flood       260    19.2    21.9    24.3    29.7     91.5%    0.0%     99%
+         work ms p50: layout   0.1  ui   1.2  raster  17.4 | work p95: raster  20.0
+flood30     147    34.1    34.3    35.2    36.4    100.0%   66.7%     55%
+         work ms p50: layout   0.1  ui   1.3  raster  17.6 | work p95: raster  20.3
 ```
 
-**怎么读。** 帧时间这条是达标的：flood 阶段 p95 = 19.7ms、没有一帧超过 33ms，也就是满屏刷屏时能维持约 60fps。CPU 那条是 99%，但这**不是光栅器慢**——`egui_software_backend` 的 winit 循环在收到 `request_repaint_after(100ms)` 时核对完 pass 号就立刻 `request_redraw()`，没等 `when`，于是 idle 也被拉成 121fps（607 帧 / 5 秒）满速重绘。按每阶段帧成本折算（idle 8.2ms、typing 8.1ms、flood 16.6ms），把节流修好后应当是：idle ≈ 8%、typing ≈ 48%、**flood ≈ 100%**。
+（`>16.7ms` / `>33ms` 两列是**帧间隔**占比。对限帧阶段它们没有意义——34ms 就是 30fps 的节拍本身；判定要看 `work` 那一行的每帧成本。这一点第一版报告写错了判据，已修。）
 
-所以结论是两条：
+**怎么读。**
 
-1. CPU 光栅在这类机器上**能跑**，帧时间达标；
-2. 但**满屏刷屏时吃满一个核**；而且要自己写窗口循环（它既没有节流，也不支持多窗口——而我们要的 Chrome 式拖标签需要它）。
+1. **文字排版和 egui 都不贵**：layout 0.1–0.8ms、ui（pass + tessellation）1.0–1.3ms。
+2. **瓶颈是光栅化 + Present**：满屏重绘 17–20ms，占一帧的 94%。这是 1280×800 个像素、13px 等宽字、满屏 200×50 的代价。
+3. **限帧到 30fps 确实有效**：CPU 从 99% 降到 55%，帧间隔稳定在 34ms；但**仍未过 50% 那条线**。
+4. idle 只剩 3% CPU（15 帧 / 5 秒），说明我们自己的循环节流是对的——上一版 99% 是后端 runner 不守 deadline 的锅。
 
-**下一步选择**（留给设计决定）：
+**所以还差一步：把"满屏重绘"变成"只重绘变了的行"。**
 
-- 接受：日志刷屏时一核打满，简单。
-- 优化：刷屏时限到 30fps、按行做 damage（滚动时只重绘滚动进去的那几行、其余 blit 平移）、缓存每行的 tessellation。预计能把 flood 的 CPU 降到 1/3 以下。
-- 顺带：自己写窗口循环 + 用 `egui_software_backend` 的 MIT 光栅器，不再依赖那个不节流的 runner（也是多窗口的前提）。
+光栅器的 tile cache 帮不上忙：滚动时每一行的 y 都变了，所有 tile 都会被判为变化。真正有效的做法是**自己维护一块终端画布**：
+
+- 画布尺寸 = 终端区域，内容只在行变化时更新；
+- 新行到来：把画布整体上移一行（memmove，约 1–2ms），只把新的一行光栅进画布底部（一行约 0.4ms）；
+- 再把画布 blit 到窗口缓冲（memcpy + present）；
+- 这样 flood 每帧成本从 18ms 降到约 3ms，30fps 下 CPU 约 10%。
+
+代价：终端区域不再经过 egui 的绘制管线（egui 继续管标签栏、设置等外围 UI），z 序和裁剪要自己处理。这正是产品形态需要的——终端本来就要自己管滚动与选中。
 
 **调度说明**：这次是 WinRM 里建的计划任务，带 `/it` 跑在 session 2 的交互会话里（`schtasks /run`），所以没让你双击。
 

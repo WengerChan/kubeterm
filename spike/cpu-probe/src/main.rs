@@ -363,19 +363,23 @@ impl Probe {
                 stats.pct_samples(&stats.raster_ms, 0.5),
                 stats.pct_samples(&stats.raster_ms, 0.95),
             ));
-            if stats.name == "flood" || stats.name == "flood30" {
-                if stats.pct(0.95) > P95_MS {
+            if stats.name == "flood" || stats.name == "flood30" || stats.name == "typing" {
+                // A capped phase's interval is the cap, so only what a frame costs
+                // says whether the window kept up.
+                let work = stats.work_ms();
+                let work_p95 = pct_of(&work, 0.95);
+                if work_p95 > P95_MS {
                     failed.push(format!(
-                        "{} p95 {:.1}ms > {P95_MS}ms",
-                        stats.name,
-                        stats.pct(0.95)
+                        "{} work p95 {:.1}ms > {P95_MS}ms",
+                        stats.name, work_p95
                     ));
                 }
-                if stats.share_over(33.3) > SLOW_FRAME_PCT {
+                let over = work.iter().filter(|ms| **ms > 33.3).count() as f32;
+                let over_pct = over * 100.0 / work.len().max(1) as f32;
+                if over_pct > SLOW_FRAME_PCT {
                     failed.push(format!(
-                        "{} {:.1}% of frames > 33ms (limit {SLOW_FRAME_PCT}%)",
-                        stats.name,
-                        stats.share_over(33.3)
+                        "{} {:.1}% of frames cost > 33ms (limit {SLOW_FRAME_PCT}%)",
+                        stats.name, over_pct
                     ));
                 }
                 if stats.cpu_pct() > CPU_PCT {
