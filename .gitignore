@@ -7,9 +7,6 @@ target/
 .pnpm-store/
 node_modules/
 
-# local DeepSeek Harness plugin bundles
-.dsh-plugins/
-
 # runtime data: binaries never belong in the config repo
 .kubeterm/bin/
 *.tmp

@@ -67,6 +67,12 @@ struct Stats {
     name: &'static str,
     frames: u32,
     dt_ms: Vec<f32>,
+    /// Milliseconds spent laying out the visible rows (text shaping).
+    layout_ms: Vec<f32>,
+    /// Milliseconds spent in egui's pass and tessellation.
+    ui_ms: Vec<f32>,
+    /// Milliseconds spent rasterising and presenting.
+    raster_ms: Vec<f32>,
     cpu: Duration,
     wall: Duration,
 }
@@ -77,19 +83,20 @@ impl Stats {
             name,
             frames: 0,
             dt_ms: Vec::new(),
+            layout_ms: Vec::new(),
+            ui_ms: Vec::new(),
+            raster_ms: Vec::new(),
             cpu: Duration::ZERO,
             wall: Duration::ZERO,
         }
     }
 
     fn pct(&self, p: f32) -> f32 {
-        if self.dt_ms.is_empty() {
-            return 0.0;
-        }
-        let mut sorted = self.dt_ms.clone();
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        let index = ((sorted.len() - 1) as f32 * p).round() as usize;
-        sorted[index]
+        pct_of(&self.dt_ms, p)
+    }
+
+    fn pct_samples(&self, samples: &[f32], p: f32) -> f32 {
+        pct_of(samples, p)
     }
 
     fn share_over(&self, ms: f32) -> f32 {
@@ -119,6 +126,8 @@ struct Probe {
     lines: Vec<String>,
     galleys: Vec<Option<Arc<egui::Galley>>>,
     dirty: bool,
+    /// Time spent rebuilding the galleys during the frame being drawn, if any.
+    pending_layout_ms: f32,
     last_frame: Instant,
     last_cpu: Duration,
     stats: Vec<Stats>,
@@ -135,6 +144,7 @@ impl Probe {
             lines: (0..ROWS).map(|row| synthetic_line(row, 0)).collect(),
             galleys: vec![None; ROWS],
             dirty: true,
+            pending_layout_ms: 0.0,
             last_frame: Instant::now(),
             last_cpu: read_cpu_time(),
             stats: Vec::new(),
@@ -191,6 +201,16 @@ impl Probe {
         self.advance(elapsed_ms / 16);
     }
 
+    /// Records what one frame cost, split into the three stages.
+    fn record_work(&mut self, layout_ms: f32, ui_ms: f32, raster_ms: f32) {
+        if self.phase == Phase::Done {
+            return;
+        }
+        self.current.layout_ms.push(layout_ms);
+        self.current.ui_ms.push(ui_ms);
+        self.current.raster_ms.push(raster_ms);
+    }
+
     /// The repaint cadence this phase asks for.
     fn repaint_after(&self) -> Duration {
         match self.phase {
@@ -241,6 +261,7 @@ impl Probe {
     }
 
     fn rebuild_galleys(&mut self, ctx: &egui::Context) {
+        self.pending_layout_ms = 0.0;
         self.galleys.clear();
         let font = egui::FontId::monospace(FONT_SIZE);
         let dim = egui::Color32::from_rgb(120, 120, 130);
@@ -249,6 +270,7 @@ impl Probe {
         let error = egui::Color32::from_rgb(240, 130, 130);
         let text = egui::Color32::from_rgb(210, 210, 210);
         for line in &self.lines {
+            let layout_started = Instant::now();
             let mut job = LayoutJob::default();
             job.wrap.max_width = f32::INFINITY;
             let split = byte_at_char(line, 9);
@@ -288,6 +310,7 @@ impl Probe {
                 },
             );
             let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
+            self.pending_layout_ms += layout_started.elapsed().as_secs_f32() * 1000.0;
             self.galleys.push(Some(galley));
         }
     }
@@ -322,6 +345,12 @@ impl Probe {
                 stats.share_over(33.3),
                 stats.cpu_pct(),
             ));
+            out.push_str(&format!(
+                "         work ms: layout {:>5.1}  ui {:>5.1}  raster {:>5.1}\n",
+                stats.pct_samples(&stats.layout_ms, 0.5),
+                stats.pct_samples(&stats.ui_ms, 0.5),
+                stats.pct_samples(&stats.raster_ms, 0.5),
+            ));
             if stats.name == "flood" || stats.name == "flood30" {
                 if stats.pct(0.95) > P95_MS {
                     failed.push(format!(
@@ -354,6 +383,16 @@ impl Probe {
         }
         out
     }
+}
+
+fn pct_of(samples: &[f32], p: f32) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let index = ((sorted.len() - 1) as f32 * p).round() as usize;
+    sorted[index]
 }
 
 fn synthetic_line(row: usize, seq: u64) -> String {
@@ -610,7 +649,22 @@ fn read_cpu_time() -> Duration {
     }
 }
 
+#[cfg(windows)]
+fn raise_timer_resolution() {
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn timeBeginPeriod(period: u32) -> u32;
+    }
+    // Without this Windows rounds a 16 ms or 33 ms wait to the next 15.6 ms tick, so a
+    // 30 fps cap became 16 fps and 60 became 30. Restored by the process exiting.
+    unsafe { timeBeginPeriod(1) };
+}
+
+#[cfg(not(windows))]
+fn raise_timer_resolution() {}
+
 fn main() {
+    raise_timer_resolution();
     let event_loop = match EventLoop::new() {
         Ok(event_loop) => event_loop,
         Err(error) => {
