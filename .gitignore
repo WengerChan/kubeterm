@@ -12,3 +12,6 @@ node_modules/
 *.tmp
 
 .DS_Store
+
+# never commit the CI token
+.kubeterm-ci-token

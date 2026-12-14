@@ -44,8 +44,22 @@ jobs:
       # token, so the build publishes whatever it has to a throwaway branch: the exe when
       # the build worked, the log either way. Fetching it is then `git fetch origin
       # probe-bin`, over the same SSH key that already pushes here.
+      - name: upload the probe for the Server 2016 run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: winpty-probe
+          path: |
+            spike/target/release/winpty_probe.exe
+            spike/target/release/winpty.dll
+            spike/target/release/winpty-agent.exe
+          if-no-files-found: error
+
       - name: publish the build (exe and log) to the probe-bin branch
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/publish" && cd "$RUNNER_TEMP/publish"
@@ -70,16 +84,6 @@ jobs:
           Copy-Item $dll.FullName target\release\
           Copy-Item $agent.FullName target\release\
           Get-ChildItem target\release\winpty* | Select-Object Name, Length
-
-      - name: upload the probe for the Server 2016 run
-        uses: actions/upload-artifact@v4
-        with:
-          name: winpty-probe
-          path: |
-            spike/target/release/winpty_probe.exe
-            spike/target/release/winpty.dll
-            spike/target/release/winpty-agent.exe
-          if-no-files-found: error
 
       - name: P2 - winpty hands the child a real TTY
         shell: pwsh
