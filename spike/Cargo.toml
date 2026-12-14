@@ -5,3 +5,6 @@ edition = "2024"
 
 [dependencies]
 alacritty_terminal = "0.26"
+
+# The rendering probe: a real window, drawn by the same toolkit the client will use.
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "glow", "default_fonts"] }

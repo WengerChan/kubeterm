@@ -25,7 +25,9 @@ concurrency:
 jobs:
   probe:
     runs-on: windows-latest
-    timeout-minutes: 15
+    # wgpu makes the render probe slow to build; it is not run here because a hosted
+    # runner has no desktop to draw into. It is only built and published.
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: spike
@@ -43,7 +45,7 @@ jobs:
           RUSTFLAGS: -C target-feature=+crt-static
         run: |
           set -o pipefail
-          cargo build --release --bin winpty_probe 2>&1 | tee build.log
+          cargo build --release --bin winpty_probe --bin render_probe 2>&1 | tee build.log
 
       # The repo is private and a hosted runner has no way to hand us the exe without a
       # token, so the build publishes whatever it has to a throwaway branch: the exe when
@@ -56,6 +58,7 @@ jobs:
           name: winpty-probe
           path: |
             spike/target/release/winpty_probe.exe
+            spike/target/release/render_probe.exe
             spike/target/release/winpty.dll
             spike/target/release/winpty-agent.exe
           if-no-files-found: error
@@ -70,6 +73,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/publish" && cd "$RUNNER_TEMP/publish"
           cp "$GITHUB_WORKSPACE/spike/build.log" . 2>/dev/null || true
           cp "$GITHUB_WORKSPACE/spike/target/release/winpty_probe.exe" . 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE/spike/target/release/render_probe.exe" . 2>/dev/null || true
           git init -q -b probe-bin
           git add -A
           git -c user.name="kubeterm ci" -c user.email="ci@kubeterm.invalid" commit -qm "probe build ${GITHUB_SHA:0:7}" || true
@@ -101,7 +105,9 @@ jobs:
 
   checks:
     runs-on: windows-latest
-    timeout-minutes: 15
+    # wgpu makes the render probe slow to build; it is not run here because a hosted
+    # runner has no desktop to draw into. It is only built and published.
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: spike
