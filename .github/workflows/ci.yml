@@ -17,9 +17,15 @@ on:
 permissions:
   contents: write
 
+# A hung probe used to keep a run alive for half an hour and block the next one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   probe:
     runs-on: windows-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: spike
@@ -86,6 +92,7 @@ jobs:
 
   checks:
     runs-on: windows-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: spike

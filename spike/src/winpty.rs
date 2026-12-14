@@ -61,6 +61,14 @@ unsafe extern "system" {
         overlapped: *mut c_void,
     ) -> i32;
     fn WaitForSingleObject(handle: Handle, millis: u32) -> u32;
+    fn PeekNamedPipe(
+        handle: Handle,
+        buffer: *mut u8,
+        len: u32,
+        read: *mut u32,
+        available: *mut u32,
+        left: *mut u32,
+    ) -> i32;
     fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
     fn CloseHandle(handle: Handle) -> i32;
     fn GetLastError() -> u32;
@@ -275,6 +283,56 @@ impl WinPty {
         (self.cols, self.rows)
     }
 
+    /// Bytes waiting in the conout pipe. Reading only when this is non-zero is what
+    /// keeps the probe from blocking forever: winpty's pipe does not reach EOF just
+    /// because the child exited, so a plain `read` would hang with no output.
+    pub fn available(&self) -> u32 {
+        let mut available = 0u32;
+        let ok = unsafe {
+            PeekNamedPipe(
+                self.conout,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut available,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 { 0 } else { available }
+    }
+
+    /// Reads what `available` promised, without blocking.
+    pub fn read_available(&self, buffer: &mut [u8]) -> io::Result<usize> {
+        let mut read = 0u32;
+        let len = buffer.len().min(self.available() as usize) as u32;
+        if len == 0 {
+            return Ok(0);
+        }
+        let ok = unsafe {
+            ReadFile(
+                self.conout,
+                buffer.as_mut_ptr(),
+                len,
+                &mut read,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(last_error("ReadFile on conout"));
+        }
+        Ok(read as usize)
+    }
+
+    /// The exit code if the child has already ended.
+    pub fn try_wait(&self) -> Option<u32> {
+        if unsafe { WaitForSingleObject(self.process, 0) } != 0 {
+            return None;
+        }
+        let mut code = 0u32;
+        unsafe { GetExitCodeProcess(self.process, &mut code) };
+        Some(code)
+    }
+
     /// Waits for the child and returns its exit code. `None` on timeout.
     pub fn wait(&self, millis: u32) -> Option<u32> {
         let millis = if millis == 0 { INFINITE } else { millis };
@@ -407,6 +465,10 @@ fn environment_block(pairs: &[(String, String)]) -> Vec<u16> {
 ///
 /// It starts `exe` with `--tty-check` inside the session, injects a KUBECONFIG the
 /// child can read back, and returns whatever the child printed.
+///
+/// Reading polls the pipe instead of waiting for EOF: winpty does not close conout
+/// when the child exits, so `read` to EOF hangs forever with the window open and
+/// nothing printed -- the first version of this probe did exactly that.
 pub fn is_tty_probe(dll_path: &str, exe: &str) -> io::Result<String> {
     let pty = WinPty::spawn(
         dll_path,
@@ -420,24 +482,35 @@ pub fn is_tty_probe(dll_path: &str, exe: &str) -> io::Result<String> {
         100,
         30,
     )?;
-    let mut reader = pty.reader();
+    let started = std::time::Instant::now();
     let mut buffer = vec![0u8; 4096];
     let mut out = Vec::new();
-    // A real client feeds these bytes to the VT parser; the probe stops when the pipe
-    // closes, which happens when the child exits.
+    let mut code = None;
+    let mut quiet_since = started;
+
     loop {
-        match reader.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(n) => out.extend_from_slice(&buffer[..n]),
-            // Reading a closing pipe reports a broken pipe on Windows; that is the end.
+        if code.is_none() {
+            code = pty.try_wait();
+        }
+        match pty.read_available(&mut buffer) {
+            Ok(0) => {}
+            Ok(n) => {
+                out.extend_from_slice(&buffer[..n]);
+                print!("{}", String::from_utf8_lossy(&buffer[..n]));
+                quiet_since = std::time::Instant::now();
+            }
             Err(_) => break,
         }
-        if out.len() > 64 * 1024 {
+        // Ended, and nothing new for a moment: the rest of the drain is over.
+        if code.is_some() && quiet_since.elapsed() > std::time::Duration::from_millis(150) {
             break;
         }
+        if started.elapsed() > std::time::Duration::from_secs(15) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    drop(reader);
-    let code = pty.wait(10_000);
+
     let text = String::from_utf8_lossy(&out).to_string();
     Ok(format!("exit={code:?}\n{text}"))
 }
