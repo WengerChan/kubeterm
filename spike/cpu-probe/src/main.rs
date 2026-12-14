@@ -433,6 +433,9 @@ struct Loop {
 
 impl Running {
     fn paint(&mut self) {
+        // The cadence is measured from the start of this frame, not from the end: with
+        // `now + delay` a 33 ms cap plus ~18 ms of work becomes a 51 ms interval.
+        let frame_started = Instant::now();
         let size = self.window.inner_size();
         let width = NonZeroU32::new(size.width).unwrap_or(NonZeroU32::new(1).unwrap());
         let height = NonZeroU32::new(size.height).unwrap_or(NonZeroU32::new(1).unwrap());
@@ -444,6 +447,7 @@ impl Running {
         };
         let (w, h) = (width.get() as usize, height.get() as usize);
 
+        let ui_started = Instant::now();
         let raw_input = self.egui_state.take_egui_input(&self.window);
         let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
             self.probe.draw(ui);
@@ -453,7 +457,10 @@ impl Running {
         let paint_jobs = self
             .egui_ctx
             .tessellate(full_output.shapes, full_output.pixels_per_point);
+        let ui_ms = ui_started.elapsed().as_secs_f32() * 1000.0;
+        let layout_ms = self.probe.pending_layout_ms;
 
+        let raster_started = Instant::now();
         let bytes: &mut [[u8; 4]] = bytemuck::cast_slice_mut(&mut buffer);
         let mut buffer_ref = BufferMutRef::new(bytes, w, h);
         self.render.render(
@@ -463,6 +470,8 @@ impl Running {
             full_output.pixels_per_point,
         );
         let _ = buffer.present();
+        let raster_ms = raster_started.elapsed().as_secs_f32() * 1000.0;
+        self.probe.record_work(layout_ms, ui_ms, raster_ms);
 
         // The next frame is due when egui says, or when this phase's own cadence says,
         // whichever is earlier. This is the whole point of owning the loop.
@@ -472,7 +481,7 @@ impl Running {
             .map(|output| output.repaint_delay)
             .unwrap_or(Duration::from_secs(1));
         let delay = egui_delay.min(self.probe.repaint_after());
-        self.next_frame = Instant::now() + delay;
+        self.next_frame = frame_started + delay;
         if delay.is_zero() {
             self.window.request_redraw();
         }
