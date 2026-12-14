@@ -1,0 +1,10 @@
+[package]
+name = "cpu-probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# The backend's own egui, so the types match; eframe 0.38 lives in the other crate.
+egui = "0.34"
+egui_software_backend = { version = "0.0.3", features = ["winit"] }

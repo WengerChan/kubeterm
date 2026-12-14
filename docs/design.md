@@ -32,7 +32,7 @@
 | # | 决策 | 理由 | 代价 |
 |---|---|---|---|
 | D1 | 程序跑在跳板机（Server 2016）上，RDP 桌面内使用 | kubeconfig、凭据插件、集群网络可达性都在那台机器上 | 受 2016 限制（无 ConPTY、旧 WebView2） |
-| D2 | Rust + `alacritty_terminal` + egui 自绘 | VT 引擎成熟、原生、无可选运行时 | 自己写 pty 后端、自己移植键盘编码、构建只能在 Windows |
+| D2 | Rust + `alacritty_terminal` + egui 自绘。**渲染以 CPU 光栅为准**（egui_software_backend 0.0.3 的 MIT 光栅器），有 GPU 的机器可选 wgpu | Server 2016 + RDP 上 dx12 枚举不到适配器、OpenGL 只有 1.1（P3 实测） | CPU 光栅要自己维护窗口层；`softwin` 的胶水是 AGPL 不能依赖 |
 | D3 | 终端是我们自己的；只注入 `KUBECONFIG`，不执行用户脚本 | 会话身份由程序保证，不依赖机器上的 shell 配置 | 用户原有别名/PS1 失效（由其本人接受） |
 | D4 | 一律内置 BusyBox ash，不探测 Git Bash | 行为在所有机器上一致，"宁可统一也不要意外" | shell 是 POSIX sh：无数组、无 `[[ ]]`、`source` 用 `.` |
 | D5 | `tools/` 目录排在 PATH 最前，可自行丢入 `jq.exe` 等 | 扩展工具不改配置 | 需要文档说明 PATH 顺序 |
@@ -175,7 +175,7 @@ v1 先把"拖出窗口 = 新窗口"做可靠，"精确落进另一个窗口的 t
 |---|---|---|
 | ~~winpty 在 2016 上拿不到可用 TTY~~ | 已验证通过（P2） | —— 风险关闭 |
 | 全屏程序（vim/less/`kubectl edit`）在 winpty 下的交互与 resize 重绘 | 实现期第一次真实 `exec -it` | 若体验不可接受，改用"外部 conhost 窗口"承载全屏程序 |
-| egui + wgpu 在 RDP 下刷新满屏滚动不够快 | spike P3 | 换 CPU 光栅渲染器（tiny-skia） |
+| ~~egui + wgpu 在 RDP 下刷新满屏滚动不够快~~ | 已测：RDP 下 wgpu 无适配器、glow 只有 OpenGL 1.1 | 已转 CPU 光栅；真正待验的是 CPU 光栅的帧时间 |
 | 跨窗口拖标签判定不稳 | 实现期 | 只用"拖出 = 新窗口" |
 | BusyBox ash 缺少团队依赖的某个工具 | 使用期 | 丢进 `tools/`；或改用 Git Bash（改配置即可） |
 | 凭据随 git 扩散 | 长期 | 逐连接开关 + 本地 DPAPI 加密 |

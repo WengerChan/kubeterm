@@ -51,7 +51,9 @@ jobs:
       - name: cache cargo and target
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: spike -> target
+          workspaces: |
+            spike -> target
+            spike/cpu-probe -> target
           key: probe
 
       # Static CRT: a default MSVC build imports vcruntime140.dll, and the target
@@ -64,6 +66,7 @@ jobs:
         run: |
           set -o pipefail
           cargo build --release --locked --bin winpty_probe --bin render_probe 2>&1 | tee build.log
+          cargo build --release --locked --manifest-path cpu-probe/Cargo.toml 2>&1 | tee -a build.log
 
       # The repo is private and a hosted runner has no way to hand us the exe without a
       # token, so the build publishes whatever it has to a throwaway branch: the exe when
@@ -77,6 +80,7 @@ jobs:
           path: |
             spike/target/release/winpty_probe.exe
             spike/target/release/render_probe.exe
+            spike/cpu-probe/target/release/cpu-probe.exe
             spike/target/release/winpty.dll
             spike/target/release/winpty-agent.exe
           if-no-files-found: error
@@ -92,6 +96,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/spike/build.log" . 2>/dev/null || true
           cp "$GITHUB_WORKSPACE/spike/target/release/winpty_probe.exe" . 2>/dev/null || true
           cp "$GITHUB_WORKSPACE/spike/target/release/render_probe.exe" . 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE/spike/cpu-probe/target/release/cpu-probe.exe" . 2>/dev/null || true
           git init -q -b probe-bin
           git add -A
           git -c user.name="kubeterm ci" -c user.email="ci@kubeterm.invalid" commit -qm "probe build ${GITHUB_SHA:0:7}" || true

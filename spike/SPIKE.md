@@ -6,7 +6,7 @@
 |---|---|---|
 | P1 | `alacritty_terminal` 能不能把 kubectl 那种字节流解析成可渲染的单元格网格（含颜色、宽字符、滚动） | ✅ 已在本机（macOS）跑通，5 个断言全绿 |
 | P2 | winpty 能不能在 Server 2016 上给子进程一个真 TTY，并注入我们的 `KUBECONFIG` | ✅ 已在目标机（build 14393，session 0）跑通；CI 的 windows-2022 也绿 |
-| P3 | egui 在 RDP 会话里刷新一个满屏滚动的终端够不够快 | ❌ 未开始，必须在真机上测 |
+| P3 | egui 在 RDP 会话里刷新一个满屏滚动的终端够不够快 | ⚠️ GPU 两条路都失败（wgpu 无适配器、OpenGL 只有 1.1）；CPU 光栅探针测量中 |
 
 P2 和 P3 都需要那台服务器，这正是这份文档的作用：把"要跑什么、看到什么算过"写死，避免在实现期才发现地基不对。
 
@@ -154,7 +154,40 @@ colors=green cn=中文
 
 ---
 
-## P3：RDP 下的渲染（未开始）
+## P3：RDP 下的渲染
+
+### 结果一：GPU 两条路都不通（Server 2016 over RDP）
+
+在 2016 的 RDP 会话里跑 `render_probe.exe`，两种后端都开不出窗口：
+
+```
+backend   : wgpu
+verdict: FAIL (window did not open: WGPU error: No suitable graphics adapter found;
+         dx12 found no adapters, gl found no adapters)
+
+backend   : glow
+verdict: FAIL (window did not open: egui_glow: OpenGL: egui_glow requires opengl 2.0+. )
+```
+
+即：**这台机器（2016 + RDP）没有 D3D12 适配器，连 WARP 都枚举不到；OpenGL 只有 1.1**。GPU 渲染在这类目标机上不可用，不是配置问题。
+
+（报告写在 RDP 会话自己的 `%TEMP%` 里：`C:\Users\<user>\AppData\Local\Temp\2\`，不是 WinRM 会话看到的那个 `Temp`。）
+
+### 结果二：转 CPU 光栅
+
+现有候选：
+
+| 方案 | 许可 | egui | 说明 |
+|---|---|---|---|
+| `egui_software_backend` 0.0.3 | MIT OR Apache-2.0 | 0.34 | 原版，自带 winit 运行器，直接可用 |
+| `softwin` 0.1.0 | 胶水层 AGPL-3.0-only，光栅器 MIT/Apache | 0.37 | 针对 RDP 调过，有 `SOFTWIN_BENCH`；**窗口胶水是 AGPL，不能直接依赖** |
+| 自写光栅 | 自有 | 任意 | 从 `softwin/src/soft`（MIT 溯源）改，窗口层自己写 |
+
+用 `egui_software_backend` 做了 CPU 版探针（`spike/cpu-probe`，独立 crate，钉 egui 0.34），阶段与判据与 GPU 版完全一致，输出 `%TEMP%\kubeterm-render-probe-cpu.txt`。
+
+**待跑**：在 2016 的 RDP 会话里双击 `run-cpu-probe.bat`。
+
+### 旧记录：原计划的测法
 
 这一项不能用单元测试代替，必须在 RDP 会话里量。
 
