@@ -11,11 +11,20 @@ name: ci
 on:
   push:
     branches: [main]
+    paths:
+      - 'spike/**'
+      - '.github/workflows/ci.yml'
   pull_request:
+    paths:
+      - 'spike/**'
+      - '.github/workflows/ci.yml'
   workflow_dispatch:
 
 permissions:
   contents: write
+
+env:
+  CARGO_TERM_COLOR: always
 
 # A hung probe used to keep a run alive for half an hour and block the next one.
 concurrency:
@@ -36,6 +45,15 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # eframe + wgpu take ten minutes to compile and the dependency tree is ~500
+      # crates. Without this cache every push pays that again; with it only a change
+      # to Cargo.lock (or the toolchain) does.
+      - name: cache cargo and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spike -> target
+          key: probe
+
       # Static CRT: a default MSVC build imports vcruntime140.dll, and the target
       # Server 2016 has no VC++ redistributable. A green zip has to run on a machine
       # nobody installed anything on.
@@ -45,7 +63,7 @@ jobs:
           RUSTFLAGS: -C target-feature=+crt-static
         run: |
           set -o pipefail
-          cargo build --release --bin winpty_probe --bin render_probe 2>&1 | tee build.log
+          cargo build --release --locked --bin winpty_probe --bin render_probe 2>&1 | tee build.log
 
       # The repo is private and a hosted runner has no way to hand us the exe without a
       # token, so the build publishes whatever it has to a throwaway branch: the exe when
@@ -118,8 +136,14 @@ jobs:
         with:
           components: rustfmt
 
+      - name: cache cargo and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spike -> target
+          key: checks
+
       - name: formatting
         run: cargo fmt --check
 
       - name: P1 - VT parsing and grid (5 tests)
-        run: cargo test --bin term-probe
+        run: cargo test --locked --bin term-probe
