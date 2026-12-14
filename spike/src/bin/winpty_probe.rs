@@ -100,7 +100,14 @@ mod windows_side {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--tty-check") {
-        print!("{}", windows_side::tty_report());
+        let report = windows_side::tty_report();
+        print!("{report}");
+        // The pipe back to the parent is exactly what is under test, so the child also
+        // leaves its report on disk: if this file exists the child ran, and it says
+        // whether winpty gave it a console even when the pipe delivers nothing.
+        if let Ok(path) = std::env::var("KUBETERM_PROBE_OUT") {
+            let _ = std::fs::write(path, &report);
+        }
         return;
     }
 

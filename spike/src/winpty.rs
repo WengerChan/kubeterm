@@ -448,15 +448,27 @@ fn winpty_error(api: &Api, err: *mut c_void, call: &str) -> io::Error {
 }
 
 /// `K=V\0K=V\0\0`, UTF-16, as `CreateProcess` wants it.
-fn environment_block(pairs: &[(String, String)]) -> Vec<u16> {
+///
+/// The block *replaces* the child's environment, it does not merge into it, so it must
+/// start from the parent's. A block holding only KUBECONFIG takes away SystemRoot and
+/// PATH, and a console host started without them misbehaves -- the child exits without
+/// printing anything.
+fn environment_block(overrides: &[(String, String)]) -> Vec<u16> {
+    let mut merged: Vec<(String, String)> = std::env::vars()
+        .filter(|(key, _)| {
+            !overrides
+                .iter()
+                .any(|(other, _)| other.eq_ignore_ascii_case(key))
+        })
+        .collect();
+    merged.extend(overrides.iter().cloned());
+
     let mut block = Vec::new();
-    for (key, value) in pairs {
+    for (key, value) in merged {
         block.extend(OsStr::new(&format!("{key}={value}")).encode_wide());
         block.push(0);
     }
-    if !block.is_empty() {
-        block.push(0);
-    }
+    block.push(0);
     block
 }
 
@@ -512,7 +524,11 @@ pub fn is_tty_probe(dll_path: &str, exe: &str) -> io::Result<String> {
     }
 
     let text = String::from_utf8_lossy(&out).to_string();
-    Ok(format!("exit={code:?}\n{text}"))
+    let on_disk =
+        std::fs::read_to_string(&report_path).unwrap_or_else(|_| "<no report file>".into());
+    Ok(format!(
+        "exit={code:?}\n--- through the winpty pipe ---\n{text}\n--- written by the child ---\n{on_disk}"
+    ))
 }
 
 // `FromRawHandle` is imported so the adapter above can be replaced by `File` if a
