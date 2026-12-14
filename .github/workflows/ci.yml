@@ -1,0 +1,57 @@
+name: ci
+
+# GitHub-hosted Windows runners are 2019/2022/2025-class machines: they have ConPTY.
+# The probe deliberately uses winpty anyway, so a green run proves the winpty client
+# works, not that it works on Server 2016. That last check is a manual run of the same
+# exe on the target machine (see spike/SPIKE.md).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: spike
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: formatting
+        run: cargo fmt --check
+
+      - name: P1 - VT parsing and grid (5 tests)
+        run: cargo test --bin term-probe
+
+      - name: build the winpty probe
+        run: cargo build --release --bin winpty_probe
+
+      - name: fetch winpty (MIT)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -UseBasicParsing `
+            -Uri https://github.com/rprichard/winpty/releases/download/0.4.3/winpty-0.4.3-msvc2015.zip `
+            -OutFile winpty.zip
+          Expand-Archive winpty.zip -DestinationPath winpty
+          # The archive carries ia32 and x64 builds; take the 64-bit pair.
+          $dll = Get-ChildItem winpty -Recurse -Filter winpty.dll | Where-Object FullName -match 'x64' | Select-Object -First 1
+          $agent = Get-ChildItem winpty -Recurse -Filter winpty-agent.exe | Where-Object FullName -match 'x64' | Select-Object -First 1
+          if (-not $dll -or -not $agent) { throw 'x64 winpty binaries not found in the archive' }
+          Copy-Item $dll.FullName target\release\
+          Copy-Item $agent.FullName target\release\
+          Get-ChildItem target\release\winpty* | Select-Object Name, Length
+
+      - name: P2 - winpty hands the child a real TTY
+        shell: pwsh
+        run: |
+          $out = (& .\target\release\winpty_probe.exe 2>&1) -join "`n"
+          Write-Host $out
+          if ($out -notmatch 'stdin_is_console=1') { throw 'the child did not get a console on stdin' }
+          if ($out -notmatch 'size=100x30')       { throw 'the initial size did not reach the child' }
+          if ($out -notmatch 'kubeconfig=C:\\kubeterm\\clusters\\prod') { throw 'KUBECONFIG was not injected' }

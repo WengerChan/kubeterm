@@ -1,0 +1,190 @@
+# kubeterm 设计（v0）
+
+> 状态：设计已确认（2026-12-14），实现前的基线文档。可行性尚未全过，见 `spike/SPIKE.md`。
+> 目标读者：三个月后的自己。每一节都回答"为什么"，而不只是"是什么"。
+
+## 1. 一句话
+
+在 Windows Server 2016 的 RDP 桌面里，用一个原生 Windows 程序管理多个 kubectl 会话：单窗口、标签页、可拆窗格，每个标签带着明确的集群身份，像 SSH 客户端一样多开。
+
+## 2. 非目标
+
+- 不做 GUI 资源浏览器（资源树、详情面板、表单化变更）。v1 的界面是终端。
+- 不做写操作保护（dry-run、二次确认）。终端里能敲什么就执行什么，边界在 RBAC，不在客户端。
+- 不做服务端、账号体系、多租户、审计。客户端是单机工具。
+- 不自己实现 Kubernetes API 客户端。所有与集群的交互都经过用户可见的 `kubectl` 子进程。
+
+## 3. 运行环境的事实（已核实）
+
+| 事实 | 影响 |
+|---|---|
+| Windows Server 2016 没有 ConPTY（1809 起才有） | 内嵌终端必须走 winpty；`exec -it` / `edit` 需要真 TTY |
+| `alacritty_terminal` 只通过 ConPTY 创建 pty | Windows 侧 pty 必须自己接 winpty |
+| `node-pty` 已移除 winpty 支持，要求 1809+ | Electron 那条"现成终端组件"的路走不通 |
+| motty 的本地终端要求 Win10 1809+，只带 ConPTY 后端 | 可借鉴其 VT 模拟器与后端抽象，但 PTY 部分帮不上忙 |
+| WebView2 支持 Server 2016，109 是支持 2012/2012R2 的最后一版 | 若将来加 WebView2 界面，需内嵌固定版本；本设计不用 |
+| kubectl 是单文件静态二进制 | 可按连接锁定版本，直接放进配置目录 |
+
+## 4. 已确认的决策
+
+| # | 决策 | 理由 | 代价 |
+|---|---|---|---|
+| D1 | 程序跑在跳板机（Server 2016）上，RDP 桌面内使用 | kubeconfig、凭据插件、集群网络可达性都在那台机器上 | 受 2016 限制（无 ConPTY、旧 WebView2） |
+| D2 | Rust + `alacritty_terminal` + egui 自绘 | VT 引擎成熟、原生、无可选运行时 | 自己写 pty 后端、自己移植键盘编码、构建只能在 Windows |
+| D3 | 终端是我们自己的；只注入 `KUBECONFIG`，不执行用户脚本 | 会话身份由程序保证，不依赖机器上的 shell 配置 | 用户原有别名/PS1 失效（由其本人接受） |
+| D4 | 一律内置 BusyBox ash，不探测 Git Bash | 行为在所有机器上一致，"宁可统一也不要意外" | shell 是 POSIX sh：无数组、无 `[[ ]]`、`source` 用 `.` |
+| D5 | `tools/` 目录排在 PATH 最前，可自行丢入 `jq.exe` 等 | 扩展工具不改配置 | 需要文档说明 PATH 顺序 |
+| D6 | 单进程、单主窗口 + 标签 + 可拆窗格；标签可拖到其他窗口 | 用户要的是 Chrome 式拖标签 | egui 无跨窗口拖放，需自己做命中判定 |
+| D7 | 只允许单实例；再次启动交给已有实例 | 配置目录只被一个进程写 | 需要 IPC（命名管道）做"打开新标签" |
+| D8 | 程序自管 `.kubeterm/`，不扫描系统目录 | 配置即数据，可版本化 | 用户需导入 kubeconfig |
+| D9 | 整个配置目录（含 kubeconfig 凭据）进私有 git | 用户明确选择"靠私有仓库保护" | 仓库读权限 = 集群凭据；后续可用逐连接开关收紧 |
+| D10 | kubectl：内置默认版本，连接配置时逐条选版本；程序识别版本；可下载到 `bin/` | 多集群版本跨度 2–3 个 minor | 需版本清单与下载逻辑 |
+| D11 | v1 = 终端 + 一键日志 pane + 本地 shell tab | 日志是日常入口，终端是主要工作区 | 不做资源树/转发面板 |
+| D12 | 日志 pane 跟一个 pod，记住其 workload selector，重建后自动续 | 滚动更新时不断流 | 需要解析 pod 的 owner/selector，不是纯终端功能 |
+| D13 | 重启恢复布局，不保留进程与滚动历史 | 与 Windows Terminal 一致，避免"恢复一堆死会话" | 需要把 tab/pane 结构与连接存成纯文本 |
+| D14 | 内嵌一份等宽 CJK 字体，允许用户换 | 中英严格 2:1，`kubectl` 表格不歪 | 包体 +10–20MB |
+| D15 | 键位照 motty：模糊键归终端（无选中时 `Ctrl+C` 给前台进程，`Ctrl+W` 当词删除，`Ctrl+V` 在 vim 里是块选择），应用只在终端无意义的键上接管 | 复用已被验证的仲裁规则，避免和 shell 抢键 | 需要一套"谁拥有这个键"的判定层 |
+| D16 | 身份显示：tab 标题 = 连接名 + namespace；tab 左侧颜色条；每个 pane 顶部一行状态栏（连接 · context · ns · 版本） | 直接回应"不确定对着哪个集群" | 每行终端少一行高度 |
+| D17 | CI（Windows）出绿色 zip，解压即用，不写注册表、不需要管理员 | 跳板机上通常没有安装权限 | 无自动更新、无签名（v1） |
+
+## 5. 形态
+
+```
+┌─ kubeterm ────────────────────────────────────────────────┐
+│ [● 生产-A  default] [● 测试-B  kube-system] [+]           │  tab 条
+├───────────────────────────────────────────────────────────┤
+│ 生产-A · ctx=prod-a · ns=default · kubectl 1.34    ← 状态栏│
+│ $ kubectl get pods                                        │
+│ NAME                READY   STATUS    AGE                  │
+│ web-7d9c8f5b6-4xk2p 1/1     Running   3d                  │
+│                                                           │
+│ ─────────────── 分割线（可拖动） ────────────────────────  │
+│ 生产-A · ctx=prod-a · ns=default · logs:web-…       ← 日志 pane
+│ [12:01:03] server listening on :8080                      │
+└───────────────────────────────────────────────────────────┘
+```
+
+- **tab** = 一个连接（kubeconfig + context + 默认 namespace）。同一连接可以开多个 tab。
+- **pane** = tab 内拆分的终端；每个 pane 是独立 shell 进程，共享该 tab 的 `KUBECONFIG`。
+- **窗口** = 一组 tab。拖出 tab 条 = 新窗口；拖进另一个窗口的 tab 条 = 合并；拖走最后一个 tab = 关窗。
+- **本地 shell tab** = 不绑定连接的 tab，用来跑 git / scp / 看文件。
+
+## 6. 架构
+
+```
+┌──────────────────────────── app（进程） ────────────────────────────┐
+│                                                                    │
+│  ui (egui)          tabs & panes         sessions        layout     │
+│  ─────────          ────────────         ────────        ──────     │
+│  渲染单元格         tab/pane 树          会话注册表       持久化      │
+│  键位仲裁          拖拽/合并              spawn/kill       恢复       │
+│      │                  │                   │                       │
+│      └──────────┬───────┴─────────┬─────────┘                       │
+│                 │                 │                                 │
+│            term (VT)          pty (trait)                           │
+│         alacritty_terminal    ├─ winpty   (Server 2016)             │
+│         单元格网格 / 滚动区    └─ conpty   (2019+)                   │
+│                 │                 │                                 │
+│                 └────────┬────────┘                                 │
+│                          │                                          │
+│                    内核进程（busybox ash / kubectl / 日志跟随器）      │
+└────────────────────────────────────────────────────────────────────┘
+```
+
+三条 seam，每条都只有一个实现细节藏在后面：
+
+1. **`pty` trait**：`read`/`write`/`resize`/`wait`/`kill`。winpty 与 ConPTY 是它的两个适配器；终端与 UI 都不知道自己跑在哪个上。这是整个设计里唯一"必须在 2016 上验证"的 seam。
+2. **term 的进出**：字节进，`Row`/`Cell` 网格出。渲染器只读网格，不认识转义序列；VT 只认字节，不认识 egui。
+3. **session**：一个 session 拥有 pty + term + 滚动区 + 状态栏数据（连接、context、ns、kubectl 版本）。UI 只跟 session 打交道。
+
+不放进任何模块的东西：`KUBECONFIG` 的拼装（属于 session 的创建参数）、kubectl 版本解析（属于配置层）、日志跟随的重连判断（属于日志会话）。
+
+## 7. 关键机制
+
+### 7.1 KUBECONFIG 注入
+
+会话创建时，把该连接的 kubeconfig 交给子进程：`KUBECONFIG=<.kubeterm/clusters/<slug>/kubeconfig.yaml>`。
+
+**待定**：如果一个 kubeconfig 里有多个 context，需要把"这个 tab 的 context"钉住。两个候选：
+
+- (a) 会话启动时生成一份派生的 kubeconfig（copy + 设置 `current-context` 与默认 namespace）到临时目录，`KUBECONFIG` 指向它。任何工具（helm、k9s、脚本）都看到同一个集群；仓库里的原文件不被改。
+- (b) 用 shell 函数包一层 `kubectl` 注入 `--context`。只对 kubectl 生效，`helm` / `k9s` 看不到。
+
+倾向 (a)，代价是多一个临时文件的生命周期管理（会话结束删除）。**这条需要在实现前确认。**
+
+### 7.2 kubectl 版本
+
+```
+.kubeterm/bin/kubectl/<version>/kubectl.exe
+```
+
+- 连接配置里存 `<version>` 或 "跟随默认"。
+- 识别：运行 `kubectl version --client -o json` 取 `clientVersion.gitVersion`，与目录名校验，不一致时以二进制自报为准并提示。
+- 安装：从 `dl.k8s.io/release/v<version>/bin/windows/amd64/kubectl.exe` 下载；镜像地址可配（内网）。
+
+### 7.3 日志 pane
+
+一个日志 pane = 一个终端 pane，里面运行一个小型跟随器（不是 `kubectl logs -f` 裸跑）：
+
+1. 由连接 + namespace + pod 名解析出 workload 的 selector（`kubectl get pod -o json` 读 ownerReferences，再读上级的 spec.selector）。
+2. 起 `kubectl logs -f --timestamps <pod> -c <container>`。
+3. pod 结束（滚动更新）时，按 selector 找新的 pod，续上，并在输出里插一行 `--- 切换到 <新 pod> ---`。
+4. 用户关闭 pane 时杀掉跟随器与 kubectl。
+
+### 7.4 拖标签
+
+egui 的 viewport 可以开多个 OS 窗口，但没有跨窗口拖放：
+
+- 按下时记录 tab 与窗口；
+- 拖动中轮询光标与各窗口矩形；
+- 松手时：在别的窗口的 tab 条内 → 合并；在窗口外 → 新建窗口承载该 tab；原地 → 不动；
+- 拖走某窗口最后一个 tab → 关闭该窗口。
+
+v1 先把"拖出窗口 = 新窗口"做可靠，"精确落进另一个窗口的 tab 条"作为增强。
+
+### 7.5 配置目录
+
+```
+.kubeterm/
+  config.toml              # 全局：默认 kubectl 版本、字体、主题、键位覆盖
+  clusters/
+    prod-a/
+      connection.toml      # 名字、颜色、context、namespace、kubectl 版本
+      kubeconfig.yaml      # 该集群的配置（含凭据，按 D9 进 git）
+  bin/
+    kubectl/<version>/kubectl.exe
+    tools/                 # PATH 最前；jq/yq/rg 在这里，用户也可自己丢
+  layout.toml              # 上次的 tab/pane 结构（只存结构，不存进程）
+```
+
+`bin/`、`*.tmp`、派生 kubeconfig 一律 gitignore。
+
+### 7.6 单实例
+
+命名管道 `\\.\pipe\kubeterm-<user>`。第二次启动把自己的意图（打开某连接 / 仅激活）发给已有实例，然后退出。
+
+## 8. 风险与待验
+
+| 风险 | 何时知道 | 退路 |
+|---|---|---|
+| winpty 在 2016 上拿不到可用 TTY | spike P2（服务器上跑一次） | 降级为"启动 conhost 窗口"的方案，客户端退回连接管理器 |
+| egui + wgpu 在 RDP 下刷新满屏滚动不够快 | spike P3 | 换 CPU 光栅渲染器（tiny-skia） |
+| 跨窗口拖标签判定不稳 | 实现期 | 只用"拖出 = 新窗口" |
+| BusyBox ash 缺少团队依赖的某个工具 | 使用期 | 丢进 `tools/`；或改用 Git Bash（改配置即可） |
+| 凭据随 git 扩散 | 长期 | 逐连接开关 + 本地 DPAPI 加密 |
+| BusyBox 是 GPLv2 | 分发前 | 随包提供源码与许可文本；或换成 MIT 的 coreutils 组合 |
+
+## 9. 明确延后
+
+kubeconfig 的导入交互（粘贴 / 选文件）、日志过滤与高亮、命令面板、键位自定义 UI、主题、自动更新与代码签名、IME 行为验证、多用户共享、port-forward 面板、SSH 到跳板机。
+
+## 10. 术语
+
+- **seam**：可替换的接缝。本设计有三条：pty、term 的进出、session。
+- **module / interface / implementation**：模块通过接口暴露能力，实现在接口后面。接口是测试面——`pty` 之所以是接口，就是为了能在 mac 上用假实现测终端。
+- **locality**：一个改动应该只落在一个模块里。日志重连策略只属于日志会话，不该散进 UI。
+- **leverage**：一个接口服务多个调用方。`pty` 服务终端与测试；session 服务 UI、布局与重启恢复。
+
+## 11. 变更记录
+
+- 2026-12-14：初版。设计与 spike 范围由一轮 grilling 定稿。

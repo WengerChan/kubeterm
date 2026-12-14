@@ -1,0 +1,14 @@
+# build output
+target/
+
+# toolchains kept inside the repo for local builds (hundreds of MB)
+.cargo/
+.rustup/
+.pnpm-store/
+node_modules/
+
+# runtime data: binaries never belong in the config repo
+.kubeterm/bin/
+*.tmp
+
+.DS_Store
