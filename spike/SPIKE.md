@@ -5,7 +5,7 @@
 | 编号 | 问题 | 现状 |
 |---|---|---|
 | P1 | `alacritty_terminal` 能不能把 kubectl 那种字节流解析成可渲染的单元格网格（含颜色、宽字符、滚动） | ✅ 已在本机（macOS）跑通，5 个断言全绿 |
-| P2 | winpty 能不能在 Server 2016 上给子进程一个真 TTY，并注入我们的 `KUBECONFIG` | ⚠️ 代码写完、MSVC 目标类型检查通过，**尚未在 2016 上运行** |
+| P2 | winpty 能不能在 Server 2016 上给子进程一个真 TTY，并注入我们的 `KUBECONFIG` | ✅ 已在目标机（build 14393，session 0）跑通；CI 的 windows-2022 也绿 |
 | P3 | egui 在 RDP 会话里刷新一个满屏滚动的终端够不够快 | ❌ 未开始，必须在真机上测 |
 
 P2 和 P3 都需要那台服务器，这正是这份文档的作用：把"要跑什么、看到什么算过"写死，避免在实现期才发现地基不对。
@@ -59,7 +59,44 @@ export RUSTUP_HOME=$PWD/../.rustup CARGO_HOME=$PWD/../.cargo   # 本机把工具
 
 ---
 
-## P2：winpty 给出真 TTY（待在那台服务器上跑）
+## P2：winpty 给出真 TTY（已在 Server 2016 上通过）
+
+**结论：成立。** 在 `Windows Server 2016 Datacenter build 14393` 上，通过 WinRM 的 **session 0**（非交互、无桌面）里运行探针，子进程拿到真控制台，环境注入与中文都正确：
+
+```
+[0mstdin_is_console=true mode=0x01f7 size=100x30 kubeconfig=C:\kubeterm\clusters\prod\kubeconfig.yaml[0K[?25l
+colors=[32mgreen[0m cn=中文[0K
+[0K[?25h
+exit=Some(0)
+exit-code=0
+```
+
+四件事同时被证实：`GetConsoleMode` 成功（`kubectl exec -it` 的前提）、初始尺寸 100×30 传到子进程、`KUBECONFIG` 按我们的值注入、UTF-8 中文与 ANSI 颜色原样穿过管道。连 `[?25l` / `[?25h` 这种控制序列都在，说明 winpty 给的是完整的 escape 流，不是被压平的文本。
+
+**先决条件（产品必须处理）**：这台干净的 2016 没有 VC++ 运行库，默认 MSVC 构建的 exe 在 `main` 之前就以 `0xC0000135`（`STATUS_DLL_NOT_FOUND`）退出。装了 `vc_redist.x64.exe` 之后才跑起来。所以绿色包必须 **`-C target-feature=+crt-static`** 静态链接 CRT（CI 已改），不能指望目标机上有运行库。
+
+**下面是这次排查踩到的四个坑，都值得记住，因为每一个都不报错、只表现为"什么都没有"。**
+
+1. **读管道读到 EOF 会永久挂起。** winpty 在子进程退出后不关闭 conout，于是阻塞读永远不返回：窗口亮着、一个字没有，CI 的 job 也一直不结束。改成 `PeekNamedPipe` 轮询 + `WaitForSingleObject(0)` 查子进程 + 超时。
+2. **子进程打印完立刻退出，最后一帧不会被转出。** winpty 按自己的节拍把隐藏控制台翻成转义序列，子进程在同一毫秒里打印并退出，画面就留在控制台里没出来。探针让子进程多停 1 秒；真实会话持续产生输出，不受影响，但这条解释了"看到窗口却没有输出"。
+3. **环境块是替换而不是合并。** 只给 `KUBECONFIG` 会把 `SystemRoot`、`PATH` 一起抹掉，子进程会以 0 退出却什么都不做。必须"继承父进程环境 + 覆盖指定键"——这也正是产品要的行为。
+4. **`0xC0000135` 不是我们的 bug，是运行库。** 见上。
+
+### 复现步骤（服务器上）
+
+```bat
+cd C:\kubeterm-spike
+.\winpty_probe.exe
+```
+
+产物来自 CI 的 `winpty-probe` artifact，或 `git fetch origin probe-bin`（CI 把 exe 推在 `probe-bin` 分支上）。目录里需要 `winpty.dll` 与 `winpty-agent.exe`（x64，MIT，来自 [rprichard/winpty](https://github.com/rprichard/winpty)）。
+
+### 仍然没有验证的
+
+- 全屏交互程序（`vim`、`less`、`kubectl edit`）在 winpty 下的表现——探针只证明了"字节流 + 控制台"这条链路。
+- 真实集群上的 `kubectl exec -it` 交互与 `resize` 重绘。
+
+## 历史：P2 的原始判据（保留）
 
 代码：`spike/src/winpty.rs`（winpty 客户端）+ `spike/src/bin/winpty_probe.rs`（探针）。
 

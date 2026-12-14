@@ -9,7 +9,7 @@
 | | 检查 | 状态 |
 |---|---|---|
 | P1 | `alacritty_terminal` 把 kubectl 字节流解析成可渲染的单元格网格 | 已通过（5 个断言） |
-| P2 | winpty 在目标机器上给出真 TTY，并注入 `KUBECONFIG` | 代码完成，待 CI / 目标机运行 |
+| P2 | winpty 在目标机器上给出真 TTY，并注入 `KUBECONFIG` | 已通过（Server 2016 build 14393 + CI 的 windows-2022） |
 | P3 | RDP 会话下的渲染性能 | 未开始 |
 
 先读 **[docs/design.md](docs/design.md)**：17 条已确认决策、三条 seam、机制与风险。验证方法与判据在 **[spike/SPIKE.md](spike/SPIKE.md)**。
