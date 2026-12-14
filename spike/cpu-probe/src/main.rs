@@ -114,6 +114,17 @@ impl Stats {
         self.cpu.as_secs_f32() * 100.0 / self.wall.as_secs_f32()
     }
 
+    /// One frame's total cost: what the three stages took together.
+    fn work_ms(&self) -> Vec<f32> {
+        (0..self.raster_ms.len())
+            .map(|i| {
+                self.raster_ms.get(i).copied().unwrap_or(0.0)
+                    + self.ui_ms.get(i).copied().unwrap_or(0.0)
+                    + self.layout_ms.get(i).copied().unwrap_or(0.0)
+            })
+            .collect()
+    }
+
     fn max(&self) -> f32 {
         self.dt_ms.iter().copied().fold(0.0, f32::max)
     }
@@ -346,10 +357,11 @@ impl Probe {
                 stats.cpu_pct(),
             ));
             out.push_str(&format!(
-                "         work ms: layout {:>5.1}  ui {:>5.1}  raster {:>5.1}\n",
+                "         work ms p50: layout {:>5.1}  ui {:>5.1}  raster {:>5.1} | work p95: raster {:>5.1}\n",
                 stats.pct_samples(&stats.layout_ms, 0.5),
                 stats.pct_samples(&stats.ui_ms, 0.5),
                 stats.pct_samples(&stats.raster_ms, 0.5),
+                stats.pct_samples(&stats.raster_ms, 0.95),
             ));
             if stats.name == "flood" || stats.name == "flood30" {
                 if stats.pct(0.95) > P95_MS {
