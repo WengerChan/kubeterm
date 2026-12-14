@@ -90,7 +90,7 @@ jobs:
         run: |
           $out = (& .\target\release\winpty_probe.exe 2>&1) -join "`n"
           Write-Host $out
-          if ($out -notmatch 'stdin_is_console=1') { throw 'the child did not get a console on stdin' }
+          if ($out -notmatch 'stdin_is_console=true') { throw 'the child did not get a console on stdin' }
           if ($out -notmatch 'size=100x30')       { throw 'the initial size did not reach the child' }
           if ($out -notmatch 'kubeconfig=C:\\kubeterm\\clusters\\prod') { throw 'KUBECONFIG was not injected' }
 
