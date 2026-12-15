@@ -14,8 +14,28 @@ use fontdue::{Font, FontSettings, Metrics};
 
 use crate::term::CellData;
 
-const BG: [u8; 4] = [12, 12, 14, 255];
-const FG: [u8; 3] = [210, 210, 210];
+const BG: [u8; 4] = [11, 14, 20, 255];
+const FG: [u8; 3] = [214, 220, 232];
+
+/// The 16 ANSI colours (One Dark-ish, tuned to sit quietly on the dark background).
+const ANSI: [[u8; 3]; 16] = [
+    [30, 35, 46],
+    [224, 108, 117],
+    [152, 195, 121],
+    [229, 192, 123],
+    [97, 175, 239],
+    [198, 120, 221],
+    [86, 182, 194],
+    [200, 206, 218],
+    [92, 99, 112],
+    [255, 130, 138],
+    [180, 217, 138],
+    [255, 215, 138],
+    [130, 185, 255],
+    [226, 155, 240],
+    [127, 214, 227],
+    [255, 255, 255],
+];
 
 pub struct Canvas {
     font: Arc<Font>,
@@ -141,7 +161,7 @@ impl Canvas {
                         px[channel] = 255 - px[channel];
                     }
                 } else {
-                    *px = [220, 220, 220, 255];
+                    *px = [FG[0], FG[1], FG[2], 255];
                 }
             }
         }
@@ -291,53 +311,43 @@ impl Canvas {
 fn color_to_rgb(color: Color, fallback: [u8; 3]) -> [u8; 3] {
     match color {
         Color::Named(named) => match named {
-            NamedColor::Background | NamedColor::Black => [12, 12, 14],
+            NamedColor::Background => [BG[0], BG[1], BG[2]],
             NamedColor::Foreground => fallback,
-            NamedColor::Red => [240, 110, 110],
-            NamedColor::Green => [130, 210, 140],
-            NamedColor::Yellow => [230, 200, 120],
-            NamedColor::Blue => [120, 160, 240],
-            NamedColor::Magenta => [200, 140, 220],
-            NamedColor::Cyan => [120, 210, 220],
-            NamedColor::White => [220, 220, 220],
-            NamedColor::BrightBlack => [110, 110, 120],
-            NamedColor::BrightRed => [250, 140, 140],
-            NamedColor::BrightGreen => [160, 230, 170],
-            NamedColor::BrightYellow => [245, 220, 150],
-            NamedColor::BrightBlue => [150, 190, 250],
-            NamedColor::BrightMagenta => [220, 170, 240],
-            NamedColor::BrightCyan => [150, 230, 240],
-            NamedColor::BrightWhite => [255, 255, 255],
-            _ => fallback,
+            other => match named_index(other) {
+                Some(index) => ANSI[index as usize],
+                None => fallback,
+            },
         },
         Color::Indexed(index) => indexed(index),
         Color::Spec(rgb) => [rgb.r, rgb.g, rgb.b],
     }
 }
 
+fn named_index(named: NamedColor) -> Option<u8> {
+    Some(match named {
+        NamedColor::Black => 0,
+        NamedColor::Red => 1,
+        NamedColor::Green => 2,
+        NamedColor::Yellow => 3,
+        NamedColor::Blue => 4,
+        NamedColor::Magenta => 5,
+        NamedColor::Cyan => 6,
+        NamedColor::White => 7,
+        NamedColor::BrightBlack => 8,
+        NamedColor::BrightRed => 9,
+        NamedColor::BrightGreen => 10,
+        NamedColor::BrightYellow => 11,
+        NamedColor::BrightBlue => 12,
+        NamedColor::BrightMagenta => 13,
+        NamedColor::BrightCyan => 14,
+        NamedColor::BrightWhite => 15,
+        _ => return None,
+    })
+}
+
 fn indexed(index: u8) -> [u8; 3] {
     match index {
-        0..=15 => {
-            const BASIC: [[u8; 3]; 16] = [
-                [12, 12, 14],
-                [240, 110, 110],
-                [130, 210, 140],
-                [230, 200, 120],
-                [120, 160, 240],
-                [200, 140, 220],
-                [120, 210, 220],
-                [220, 220, 220],
-                [110, 110, 120],
-                [250, 140, 140],
-                [160, 230, 170],
-                [245, 220, 150],
-                [150, 190, 250],
-                [220, 170, 240],
-                [150, 230, 240],
-                [255, 255, 255],
-            ];
-            BASIC[index as usize]
-        }
+        0..=15 => ANSI[index as usize],
         16..=231 => {
             let n = index - 16;
             let steps = [0u8, 95, 135, 175, 215, 255];
@@ -360,14 +370,12 @@ mod tests {
 
     #[test]
     fn basic_colours_are_the_usual_ansi_ones() {
-        assert_eq!(
-            color_to_rgb(Color::Named(NamedColor::Red), FG),
-            [240, 110, 110]
-        );
+        assert_eq!(color_to_rgb(Color::Named(NamedColor::Red), FG), ANSI[1]);
         assert_eq!(
             color_to_rgb(Color::Named(NamedColor::Background), FG),
-            [12, 12, 14]
+            [11, 14, 20]
         );
+        assert_eq!(color_to_rgb(Color::Named(NamedColor::Black), FG), ANSI[0]);
     }
 
     #[test]

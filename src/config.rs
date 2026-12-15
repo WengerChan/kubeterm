@@ -501,7 +501,7 @@ pub fn derive_kubeconfig(connection: &Connection) -> io::Result<PathBuf> {
 /// What a cluster session layers over the parent environment: its kubeconfig and
 /// the tools directory in front of PATH. The parent's environment is kept (the winpty
 /// block starts from it, spike P2).
-pub fn session_env(kubeconfig: Option<&Path>) -> Vec<(String, String)> {
+pub fn session_env(kubeconfig: Option<&Path>, kubectl: Option<&Path>) -> Vec<(String, String)> {
     let mut env = Vec::new();
     if let Some(kubeconfig) = kubeconfig {
         env.push((
@@ -509,14 +509,30 @@ pub fn session_env(kubeconfig: Option<&Path>) -> Vec<(String, String)> {
             kubeconfig.to_string_lossy().into_owned(),
         ));
     }
+    // `kubectl` has to work by name in the shell, not only through the full path
+    // under bin/kubectl/<version>/: the connection's chosen version comes first on
+    // PATH, then the user's tools directory.
+    let mut prefix: Vec<PathBuf> = Vec::new();
+    if let Some(kubectl) = kubectl {
+        if kubectl.is_file() {
+            if let Some(dir) = kubectl.parent() {
+                prefix.push(dir.to_path_buf());
+            }
+        }
+    }
     let tools = tools_dir();
     if tools.is_dir() {
+        prefix.push(tools);
+    }
+    if !prefix.is_empty() {
         let current = std::env::var("PATH").unwrap_or_default();
         let sep = if cfg!(windows) { ";" } else { ":" };
-        env.push((
-            "PATH".to_string(),
-            format!("{}{sep}{current}", tools.to_string_lossy()),
-        ));
+        let joined = prefix
+            .iter()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(sep);
+        env.push(("PATH".to_string(), format!("{joined}{sep}{current}")));
     }
     // BusyBox ash reads $ENV for interactive shells. That profile sets the
     // console codepage to UTF-8 without wrapping the shell in a second process
@@ -805,7 +821,7 @@ users: []
         // SAFETY: the test is single-threaded around this call and restores the value.
         let saved = std::env::var("KUBETERM_DATA_DIR").ok();
         unsafe { std::env::set_var("KUBETERM_DATA_DIR", &dir) };
-        let env = session_env(Some(Path::new("C:/x/kubeconfig.yaml")));
+        let env = session_env(Some(Path::new("C:/x/kubeconfig.yaml")), None);
         if let Some(saved) = saved {
             unsafe { std::env::set_var("KUBETERM_DATA_DIR", saved) };
         } else {
@@ -819,6 +835,70 @@ users: []
         assert!(path
             .1
             .starts_with(&format!("{}", dir.join("bin").join("tools").display())));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_chosen_kubectl_directory_is_prepended_to_path_before_tools() {
+        let _env = ENV_LOCK.lock().unwrap();
+        let dir = scratch("env-kubectl");
+        fs::create_dir_all(dir.join("bin").join("tools")).unwrap();
+        let kube_bin = dir.join("bin").join("kubectl").join("1.34.2");
+        fs::create_dir_all(&kube_bin).unwrap();
+        let kube_exe = kube_bin.join("kubectl.exe");
+        fs::write(&kube_exe, b"kubectl").unwrap();
+        let saved = std::env::var("KUBETERM_DATA_DIR").ok();
+        unsafe { std::env::set_var("KUBETERM_DATA_DIR", &dir) };
+        let env = session_env(None, Some(&kube_exe));
+        if let Some(saved) = saved {
+            unsafe { std::env::set_var("KUBETERM_DATA_DIR", saved) };
+        } else {
+            unsafe { std::env::remove_var("KUBETERM_DATA_DIR") };
+        }
+        let path = env
+            .iter()
+            .find(|(key, _)| key == "PATH")
+            .expect("PATH entry")
+            .1
+            .clone();
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let tools = dir.join("bin").join("tools");
+        assert!(
+            path.starts_with(&format!(
+                "{}{sep}{}{sep}",
+                kube_bin.display(),
+                tools.display()
+            )),
+            "kubectl dir must come before tools: {path}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_kubectl_path_that_is_not_a_file_does_not_change_path() {
+        let _env = ENV_LOCK.lock().unwrap();
+        let dir = scratch("env-none");
+        fs::create_dir_all(dir.join("bin").join("tools")).unwrap();
+        let saved = std::env::var("KUBETERM_DATA_DIR").ok();
+        unsafe { std::env::set_var("KUBETERM_DATA_DIR", &dir) };
+        let env = session_env(None, Some(Path::new("kubectl")));
+        if let Some(saved) = saved {
+            unsafe { std::env::set_var("KUBETERM_DATA_DIR", saved) };
+        } else {
+            unsafe { std::env::remove_var("KUBETERM_DATA_DIR") };
+        }
+        let path = env
+            .iter()
+            .find(|(key, _)| key == "PATH")
+            .expect("PATH entry")
+            .1
+            .clone();
+        let tools = dir.join("bin").join("tools");
+        assert!(path.starts_with(&format!(
+            "{}{}",
+            tools.display(),
+            if cfg!(windows) { ";" } else { ":" }
+        )));
         let _ = fs::remove_dir_all(&dir);
     }
 

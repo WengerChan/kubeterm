@@ -21,6 +21,7 @@ mod pty;
 mod session;
 mod single;
 mod term;
+mod theme;
 mod window;
 
 use std::collections::HashMap;

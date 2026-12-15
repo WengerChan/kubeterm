@@ -81,7 +81,10 @@ impl Session {
             Identity::local(),
             &busybox,
             &["sh", "-i"],
-            config::session_env(None),
+            {
+                let kubectl = config::kubectl_for(None);
+                config::session_env(None, Some(&kubectl))
+            },
             home.as_deref(),
             cols,
             rows,
@@ -107,7 +110,7 @@ impl Session {
             kubectl,
             color: connection.file.color.clone(),
         };
-        let env = config::session_env(Some(&derived));
+        let env = config::session_env(Some(&derived), Some(&kubectl_path));
         let busybox = config::busybox();
         let home = config::home();
         Self::spawn(
@@ -172,8 +175,8 @@ impl Session {
         rows: usize,
     ) -> io::Result<Session> {
         let derived = config::derive_kubeconfig(connection)?;
-        let env = config::session_env(Some(&derived));
         let kubectl = config::kubectl_for(connection.file.kubectl.as_deref());
+        let env = config::session_env(Some(&derived), Some(&kubectl));
         // Blocking on two kubectl calls (pod, owner) is acceptable when a log pane is
         // opened; it is not in the paint path.
         let selector = logs::resolve_selector(&kubectl, &env, namespace, pod)
