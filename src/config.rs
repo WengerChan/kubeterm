@@ -173,6 +173,9 @@ pub struct SavedWindow {
 pub struct SavedTab {
     pub source: SavedSource,
     pub layout: SavedNode,
+    /// Leaf index (in layout traversal order) that had focus.
+    #[serde(default)]
+    pub focused: usize,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -693,6 +696,7 @@ users: []
                     SavedTab {
                         source: SavedSource::Local,
                         layout: SavedNode::Leaf,
+                        focused: 0,
                     },
                     SavedTab {
                         source: SavedSource::Connection {
@@ -709,6 +713,7 @@ users: []
                                 second: Box::new(SavedNode::Leaf),
                             }),
                         },
+                        focused: 2,
                     },
                     SavedTab {
                         source: SavedSource::Logs {
@@ -718,6 +723,7 @@ users: []
                             container: Some("sidecar".into()),
                         },
                         layout: SavedNode::Leaf,
+                        focused: 0,
                     },
                 ],
             }],

@@ -113,6 +113,26 @@ impl TabSource {
     }
 }
 
+fn leaf_index(layout: &Layout, target: u64) -> Option<usize> {
+    fn walk(layout: &Layout, next: &mut usize, target: u64) -> Option<usize> {
+        match layout {
+            Layout::Empty => None,
+            Layout::Leaf(id) => {
+                if *id == target {
+                    Some(*next)
+                } else {
+                    *next += 1;
+                    None
+                }
+            }
+            Layout::Split { first, second, .. } => {
+                walk(first, next, target).or_else(|| walk(second, next, target))
+            }
+        }
+    }
+    walk(layout, &mut 0, target)
+}
+
 fn saved_node(layout: &Layout) -> config::SavedNode {
     match layout {
         Layout::Split {
@@ -840,6 +860,7 @@ impl WindowState {
                 .map(|tab| config::SavedTab {
                     source: tab.source.to_saved(),
                     layout: saved_node(&tab.layout),
+                    focused: leaf_index(&tab.layout, tab.focused_pane).unwrap_or(0),
                 })
                 .collect(),
             active: self.active,
@@ -864,7 +885,10 @@ impl WindowState {
             match restore_node(&saved_tab.layout, &source, cols, rows, &mut panes) {
                 Ok(layout) if !panes.is_empty() => {
                     let identity = panes[0].session.identity.clone();
-                    let focused_pane = layout.any_pane().unwrap_or(panes[0].id);
+                    let focused_pane = panes
+                        .get(saved_tab.focused.min(panes.len() - 1))
+                        .map(|pane| pane.id)
+                        .unwrap_or_else(|| layout.any_pane().unwrap_or(panes[0].id));
                     let tab_id = NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed);
                     let mut tab = Tab {
                         id: tab_id,
