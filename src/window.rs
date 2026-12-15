@@ -216,7 +216,7 @@ struct Pane {
     session: Session,
     /// The full pane rectangle including its status bar.
     outer: Rect,
-    /// The terminal grid area below the status bar.
+    /// The terminal grid area above the status bar.
     rect: Rect,
     canvas: Option<Canvas>,
     screen: Vec<Vec<CellData>>,
@@ -775,7 +775,7 @@ impl WindowState {
                 let outer = geometry.rect;
                 let terminal = Rect {
                     x: outer.x,
-                    y: outer.y + status_px,
+                    y: outer.y,
                     width: outer.width,
                     height: (outer.height - status_px).max(1),
                 };
@@ -1252,7 +1252,8 @@ impl WindowState {
         };
         let (pane_id, anchor, row, col, in_terminal) = prepared;
         if !in_terminal {
-            // Clicking the status bar only focuses the pane; no text selection.
+            // Clicking the status bar (now a bottom strip) only focuses the pane; no
+            // text selection.
             if let Some(tab) = self.tabs.get_mut(active) {
                 tab.set_focus(pane_id);
             }
@@ -1496,7 +1497,8 @@ impl WindowState {
                             geometry.id,
                             egui::pos2(
                                 geometry.rect.x as f32 / ui_scale,
-                                geometry.rect.y as f32 / ui_scale,
+                                (geometry.rect.y + geometry.rect.height - status_px) as f32
+                                    / ui_scale,
                             ),
                             geometry.rect.width as f32 / ui_scale,
                             text.clone(),
@@ -1940,11 +1942,12 @@ impl WindowState {
             let info = layout::compute(&tab.layout, content, gap);
             for pane in tab.panes.iter_mut() {
                 if status_px > 0 {
+                    let height = status_px.min(pane.outer.height);
                     status_rects.push(Rect {
                         x: pane.outer.x,
-                        y: pane.outer.y,
+                        y: pane.outer.y + pane.outer.height - height,
                         width: pane.outer.width,
-                        height: status_px.min(pane.outer.height),
+                        height,
                     });
                 }
                 if pane.dirty {
