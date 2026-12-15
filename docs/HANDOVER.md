@@ -59,7 +59,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
   - 在同一行三击 → 整行（含其余列）高亮；复制得到 `alpha beta gamma\n`（Lines 选区带行尾换行）。
   - 截图：`docs/screenshots/2026-12-15-word-selection.png`、`2026-12-15-line-selection.png`。
 - 截图其余在 `docs/screenshots/`。
-- **本轮新增功能集中验证（2026-12-15 13:05–14:05，最终构建 `4fcff03` / `650e939`）**：
+- **本轮新增功能集中验证（2026-12-15 13:05–14:40，最终构建 `1923c8d` / `8589c23`）**：
   - 状态栏 / 颜色条 / 内嵌 CJK：窗口标题、tab 标题都是 `演示集群 · kube-system`，tab 左侧有橙色条；状态栏显示 `演示集群 · ctx=demo-ctx · ns=kube-system · kubectl 1.37.4`；中文 tab 文字正常。截图：`docs/screenshots/2026-12-15-tab-color-cjk-status.png`。
   - 布局恢复：加本地 tab、左右分屏、左列上下嵌套分屏并输入 `echo RESTORE-ME`，`layout.toml` 写入 2 个 tab、split 树、ratio、active=1、focused=2、width/height=1280×800；杀进程重启后 tab/分屏/焦点/尺寸完整恢复（终端内容按预期不保存，为新 session）。截图：`2026-12-15-layout-restored.png`。
   - 单实例：运行中再启动 `kubeterm.exe --open demo`，第二个进程 `exit=0` 且消失，进程数仍为 1，原窗口新增并激活 `演示集群 · kube-system` tab。
@@ -68,8 +68,8 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
   - 中文终端：启动时经 busybox `ENV` 配置运行 `chcp.com 65001`，`chcp.com` 显示 65001，`cat C:/kubeterm/cjk.txt` 显示 `中文测试ABC`，字形正确（此前 CP936 下 UTF-8 输入/输出会变成「洵欽嫩」类乱码）。截图：`2026-12-15-cjk-terminal-utf8.png`。
   - resize 合并：`seq 1 40` 后连续 40 次 `SetWindowPos` 逐渐缩窄窗口（20ms 一次），最终只显示一份 1..40（顶部滚出 1..6），没有重复行。截图：`2026-12-15-resize-after.png`。
   - 本轮现场修复的 bug：① winpty spawn 的参数未按 Windows 命令行规则加引号，`sh -c <脚本>` 的脚本被拆成多个 argv，日志 pane 打开后 shell 直接退出（空白）；加 `quote_arg()` 后恢复正常。② 设置对话框没有关闭按钮。③ egui 文本框获得焦点时按键仍同时发给终端（输入 kubectl 版本会漏到 shell）；在 `WindowState::key` 开头判断 `egui_ctx.egui_wants_keyboard_input()` 后修复，输入 `ZZZ` 只出现在字段里，关闭后终端 `echo GATE_OK` 正常。
-  - 未通过/待跟进：kubectl 设置里的下载按钮在 Server 2016 上进入「下载中…」，`bin/kubectl/1.34.2/kubectl.exe.tmp` 长时间 0 字节（DNS 与 TCP 443 到 dl.k8s.io 正常；PowerShell Invoke-WebRequest 疑似 TLS 卡住），本次未验证到成功下载；另行记录。
-  - 已知小问题：新 shell 的首条提示符要等第一次键盘输入后才绘出（此时终端模型确实已有 `~ #`）；不影响输入。窗口 WorkingSet 约 420MB、冷启动约 3–5 秒，后续可做字体子集化/内存优化。
+  - kubectl 下载（已解决）：最初 `Invoke-WebRequest -OutFile` 下 `kubectl.exe.tmp` 长时间 0 字节，根因是 PowerShell 进度 UI（`$ProgressPreference`）；在下载脚本里加 `$ProgressPreference='SilentlyContinue'` 后，手工从本地 HTTP 镜像拉 57,889,280 字节 472ms 完成。随后用用户提供的 `C:\Users\Administrator\Downloads\kubectl-1.31.6.exe` 搭 `http://127.0.0.1:18080` 本地 mirror，在设置里保存 mirror URL + 下载 `1.31.6`，成功生成 `bin/kubectl/1.31.6/kubectl.exe`（SHA256 = 24DFD3…397DDC，与原文件一致），列表出现 `1.31.6 设为默认`；设为默认写 `default_kubectl = "1.31.6"`，重启后状态栏显示 `kubectl 1.31.6`。测试后已恢复默认 `v1.37.4` 并移除 mirror。截图：`docs/screenshots/2026-12-15-kubectl-1.31.6-installed.png`、`2026-12-15-kubectl-1.31.6-default.png`、`2026-12-15-kubectl-1.31.6-status.png`。
+  - 已知小问题：新 shell 的首条提示符要等第一次键盘输入后才绘出（此时终端模型确实已有 `~ #`）；不影响输入。窗口 WorkingSet 约 420MB，切换为 1.31.6 后冷启动实测 8 秒仍未首帧（约 10–13 秒才就绪），后续需排查字体解析/egui 初始化并做字体子集化。
 
 ## 已修过的坑（避免重踩）
 
@@ -94,6 +94,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 - 排版按列不按字符（宽字符 2 列）。
 - winpty：读管道到 EOF 会永久挂起（轮询 `PeekNamedPipe`）；子进程打印完立刻退出时最后一帧不冲（探针里停 1 秒）；环境块是替换不是合并（必须继承父进程环境）；默认 MSVC 构建缺 `vcruntime140.dll` → 必须 `+crt-static`。
 - WinRM：`cmd.exe` 8191 字符限制（PSRP 传大文件）；Server 2016 的 PowerShell 默认不启用 TLS 1.2（下载 GitHub/dl.k8s.io 要显式设）。
+- PowerShell 5 的 `Invoke-WebRequest -OutFile` 下载 58MB 的 kubectl 时会被进度 UI 拖到几十分钟 0 字节（看起来像 TLS/网络挂住）；必须加 `$ProgressPreference='SilentlyContinue'`（`8589c23`），加后 472ms 完成。
 - 通过 WinRM 向服务器传 exe：pywinrm 的 `run_ps` 走 `powershell -encodedcommand`，脚本约 3KB 就超 8191 字符；改用 WinRM 协议 `send_command_input` 把原始二进制按 ≤64KB 分块写到 `[Console]::OpenStandardInput()`，服务器端 PowerShell `CopyTo` 落盘，6.7MB/113 块约十几秒，SHA256 校验一致。
 - egui 自带字体没有中文 → 标签栏中文显示 □□；现在用内嵌 Noto Sans Mono CJK SC 加入 egui 的两个 font family（不再依赖目标机系统字体）。
 - 空格在 winit 里是 `Key::Named(NamedKey::Space)`，不是 `Character`。
@@ -146,8 +147,8 @@ kubeconfig.yaml   集群 kubeconfig
 
 1. 真实集群上的 `kubectl exec -it` / vim 交互、resize 重绘（本轮连续窗口缩窄后 `seq 1 40` 已无重复行，但真实集群仍要复测）
 2. 不同 DPI（≠100%）缩放下的跨窗口拖拽实测（目前只在 100% 缩放的 1440×900 RDP 里验证）
-3. kubectl 下载：Server 2016 上 PowerShell `Invoke-WebRequest` 卡住在 0 字节（DNS/TCP 正常）；需要排查 TLS 或改成原生 HTTP 下载
-4. 新 shell 第一条提示符要等第一次键盘输入才显示；WorkingSet 约 420MB、冷启动 3–5s，可做字体子集化/内存优化
+3. 新 shell 第一条提示符要等第一次键盘输入才显示；WorkingSet 约 420MB、冷启动 8–13 秒，可做字体子集化/内存优化
+4. `config::install_kubectl` 只验证了本地 HTTP mirror；公网 `dl.k8s.io` 端点尚未复测（现在加上了 `ProgressPreference`，应可重测）
 5. 自动更新、签名、安装包（v1 暂不做）
 
 ## 不在本仓库里 / 需要留意
