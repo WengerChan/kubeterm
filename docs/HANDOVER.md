@@ -26,7 +26,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 | 单实例（D7） | ✅ 已实现（`e7eb095`，已实测）：每用户命名管道 `\\.\pipe\kubeterm-<user>`；首次启动创建监听线程并通过 EventLoopProxy 投递消息，再次启动写 `activate` 或 `--open <slug>` 后退出；已有实例聚焦最后一个窗口或打开对应连接 |
 | kubectl 版本管理（D10） | ✅ 已实现（`e7eb095`，已实测）：设置对话框列出已安装版本、设为默认、在后台线程按 `kubectl_mirror` 下载指定版本（PowerShell + TLS 1.2 到 `bin/kubectl/<version>/kubectl.exe`），并可在 UI 编辑 `config.toml` 的 `font` 与 `kubectl_mirror`；导入 kubeconfig 对话框可选 kubectl 版本与标签颜色（写入 connection.toml） |
 | 终端按键编码 | ✅ 已实现并补单测：F1–F12、Insert/Delete、Shift+Tab、带 Shift/Ctrl/Alt 修饰的方向键/Home/End/PageUp/PageDown、Alt+字符前缀、Ctrl+Space/Ctrl+Backspace；Shift+PageUp/PageDown 走回滚；滚轮按指针所在 pane 滚动 |
-| 单元测试 | 54 个（config（含 layout 序列化、kubectl URL、有效 context/namespace）、logs（含 pod JSON）、term（含选择/回滚/选词选行）、canvas（含 2:1 CJK 字体）、拖拽命中、分屏布局/滚动条几何、按键编码、状态栏文本、保存分屏树），`cargo test` 不需要 Windows |
+| 单元测试 | 55 个（config（含 layout 序列化、kubectl URL、有效 context/namespace）、logs（含 pod JSON）、term（含选择/回滚/选词选行）、canvas（含 2:1 CJK 字体）、拖拽命中、分屏布局/滚动条几何、按键编码、状态栏文本、保存分屏树），`cargo test` 不需要 Windows |
 | CI | `probe` / `checks` / `product` 三个 job，全绿；`product-bin` 分支发布 `kubeterm.exe` 和 `kubeterm.zip` |
 
 ## 在 Server 2016 上验证过的（2026-12-15）
