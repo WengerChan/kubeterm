@@ -400,4 +400,28 @@ mod tests {
             "cell_w={cell_w} cjk_advance={advance}"
         );
     }
+
+    #[test]
+    fn blank_previous_screen_does_not_scroll_the_first_prompt_away() {
+        let font = Arc::new(Canvas::parse_font(crate::config::bundled_font()).unwrap());
+        let mut canvas = Canvas::new_with_font(200, 100, font, None, 14.0);
+        let blank_cell = || CellData {
+            ch: ' ',
+            fg: Color::Named(NamedColor::Foreground),
+            bg: Color::Named(NamedColor::Background),
+            flags: Flags::empty(),
+            selected: false,
+        };
+        let blank = vec![vec![blank_cell(); canvas.cols]; canvas.rows];
+        canvas.draw_screen(&blank, Some(&blank));
+        let mut screen = blank.clone();
+        screen[0][0].ch = '~';
+        screen[0][1].ch = '#';
+        canvas.draw_screen(&screen, Some(&blank));
+        let top = canvas.cell_h * canvas.width;
+        assert!(
+            canvas.pixels[..top].iter().any(|pixel| pixel != &BG),
+            "top row should contain the prompt after drawing over a blank screen"
+        );
+    }
 }
