@@ -214,7 +214,7 @@ fn build_scene() -> (SharedString, Vec<(Range<usize>, HighlightStyle)>) {
             continue;
         }
         let Some(pos) = seg.find('m') else { continue };
-        let code = &seg[..pos];
+        let code = seg[..pos].strip_prefix('[').unwrap_or(&seg[..pos]);
         let tail = &seg[pos + 1..];
         let color = if code == "0" {
             None
