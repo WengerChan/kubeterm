@@ -166,3 +166,62 @@ impl Terminal {
         self.term.grid().cursor.point.line >= 0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn terminal(cols: usize, rows: usize) -> (Terminal, std::sync::mpsc::Receiver<Vec<u8>>) {
+        let (reply, rx) = std::sync::mpsc::channel();
+        (Terminal::new(cols, rows, reply), rx)
+    }
+
+    fn line(cells: &[CellData]) -> String {
+        cells
+            .iter()
+            .map(|cell| cell.ch)
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    }
+
+    #[test]
+    fn feeding_bytes_fills_the_grid() {
+        let (mut term, _rx) = terminal(20, 4);
+        term.feed(b"hello\r\nworld");
+        let mut rows = Vec::new();
+        term.snapshot(&mut rows);
+        assert_eq!(line(&rows[0]), "hello");
+        assert_eq!(line(&rows[1]), "world");
+    }
+
+    #[test]
+    fn a_wide_character_owns_two_cells() {
+        let (mut term, _rx) = terminal(10, 2);
+        term.feed("中文".as_bytes());
+        let mut rows = Vec::new();
+        term.snapshot(&mut rows);
+        assert_eq!(rows[0][0].ch, '中');
+        assert_eq!(rows[0][1].ch, ' ');
+        assert_eq!(rows[0][2].ch, '文');
+    }
+
+    #[test]
+    fn colors_reach_the_cells() {
+        use alacritty_terminal::vte::ansi::Color;
+        let (mut term, _rx) = terminal(10, 2);
+        term.feed(b"\x1b[31mred\x1b[0m ok");
+        let mut rows = Vec::new();
+        term.snapshot(&mut rows);
+        assert!(matches!(rows[0][0].fg, Color::Named(_)));
+        assert_ne!(rows[0][0].fg, rows[0][4].fg);
+    }
+
+    #[test]
+    fn the_terminal_answers_a_cursor_position_query_through_the_channel() {
+        let (mut term, rx) = terminal(10, 4);
+        term.feed(b"\x1b[6n");
+        let answer = rx.try_recv().expect("a reply on the channel");
+        assert_eq!(String::from_utf8_lossy(&answer), "\x1b[1;1R");
+    }
+}
