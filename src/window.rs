@@ -347,6 +347,9 @@ pub(crate) struct WindowState {
     /// Last pointer position in client-area physical pixels.
     cursor: Option<(f64, f64)>,
     drag: Option<PointerDrag>,
+    /// Last left click: time, local point and click count (1/2/3) for word/line
+    /// selection.
+    last_click: Option<(Instant, Point, u8)>,
 }
 
 impl WindowState {
@@ -403,6 +406,7 @@ impl WindowState {
             cancel_pointer: false,
             cursor: None,
             drag: None,
+            last_click: None,
         };
         state.update_layout();
         Ok(state)
@@ -725,26 +729,51 @@ impl WindowState {
                 }
             }
             let (row, col) = Self::pane_cell(pane.rect, point, cell_w, cell_h, rows, cols);
-            (pane_id, pane.session.terminal.point_at(row, col))
+            (pane_id, pane.session.terminal.point_at(row, col), row, col)
         };
-        let (pane_id, anchor) = prepared;
+        let (pane_id, anchor, row, col) = prepared;
+        let count = match self.last_click {
+            Some((when, last, count))
+                if when.elapsed() <= Duration::from_millis(500)
+                    && (last.x - point.x).abs() <= 4
+                    && (last.y - point.y).abs() <= 4 =>
+            {
+                (count % 3) + 1
+            }
+            _ => 1,
+        };
+        self.last_click = Some((Instant::now(), point, count));
         let mut started = false;
         if let Some(tab) = self.tabs.get_mut(active) {
             tab.set_focus(pane_id);
             if let Some(pane) = tab.panes.iter_mut().find(|pane| pane.id == pane_id) {
-                pane.session.terminal.clear_selection();
-                pane.dirty = true;
-                started = true;
+                match count {
+                    2 => {
+                        pane.session.terminal.select_word(row, col);
+                        pane.dirty = true;
+                    }
+                    3 => {
+                        pane.session.terminal.select_line(row, col);
+                        pane.dirty = true;
+                    }
+                    _ => {
+                        pane.session.terminal.clear_selection();
+                        pane.dirty = true;
+                        started = true;
+                    }
+                }
             }
         }
-        if started {
-            self.drag = Some(PointerDrag::Select(SelectionDrag {
+        self.drag = if started {
+            Some(PointerDrag::Select(SelectionDrag {
                 pane_id,
                 anchor,
                 moved: false,
-            }));
-            self.next_frame = Instant::now();
-        }
+            }))
+        } else {
+            None
+        };
+        self.next_frame = Instant::now();
     }
 
     fn start_split_drag(&mut self, divider: layout::DividerGeometry) {

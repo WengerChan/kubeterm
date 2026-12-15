@@ -154,6 +154,20 @@ impl Terminal {
         self.term.selection = Some(selection);
     }
 
+    /// Double-click: expand to the word/semantic run around this cell.
+    pub fn select_word(&mut self, viewport_row: usize, col: usize) {
+        let (line, col) = self.point_at(viewport_row, col);
+        let point = Point::new(Line(line), Column(col));
+        self.term.selection = Some(Selection::new(SelectionType::Semantic, point, Side::Left));
+    }
+
+    /// Triple-click: expand to the whole line (including wrapped continuations).
+    pub fn select_line(&mut self, viewport_row: usize, col: usize) {
+        let (line, col) = self.point_at(viewport_row, col);
+        let point = Point::new(Line(line), Column(col));
+        self.term.selection = Some(Selection::new(SelectionType::Lines, point, Side::Left));
+    }
+
     pub fn clear_selection(&mut self) {
         self.term.selection = None;
     }
@@ -349,6 +363,19 @@ mod tests {
         assert!(!term.bracketed_paste());
         term.feed(b"\x1b[?2004h");
         assert!(term.bracketed_paste());
+    }
+
+    #[test]
+    fn double_click_selects_a_word_and_triple_click_selects_a_line() {
+        let (mut term, _rx) = terminal(22, 2);
+        term.feed(b"foo bar baz\r\nsecond line");
+        term.select_word(0, 5);
+        assert_eq!(term.selection_text().as_deref(), Some("bar"));
+        term.select_line(0, 1);
+        assert_eq!(term.selection_text().as_deref(), Some("foo bar baz\n"));
+        term.select_word(1, 0);
+        assert_eq!(term.selection_text().as_deref(), Some("second"));
+        term.clear_selection();
     }
 
     #[test]
