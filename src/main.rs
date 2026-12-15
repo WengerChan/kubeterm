@@ -144,7 +144,8 @@ impl Running {
             None => true,
         };
         if needs_new {
-            let canvas = Canvas::new(width, height, &self.font, FONT_SIZE);
+            let cjk = config::cjk_font();
+            let canvas = Canvas::new(width, height, &self.font, cjk.as_deref(), FONT_SIZE);
             self.canvas = Some(canvas);
             self.last_size = (width, height);
         }

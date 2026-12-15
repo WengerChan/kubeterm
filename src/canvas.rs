@@ -18,6 +18,7 @@ const FG: [u8; 3] = [210, 210, 210];
 
 pub struct Canvas {
     font: Font,
+    cjk: Option<Font>,
     px: f32,
     pub cell_w: usize,
     pub cell_h: usize,
@@ -31,8 +32,18 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    pub fn new(width: usize, height: usize, font: &[u8], px: f32) -> Canvas {
+    pub fn new(width: usize, height: usize, font: &[u8], cjk: Option<&[u8]>, px: f32) -> Canvas {
         let font = Font::from_bytes(font, FontSettings::default()).expect("embedded font");
+        let cjk = cjk.and_then(|bytes| {
+            Font::from_bytes(
+                bytes,
+                FontSettings {
+                    collection_index: 0,
+                    ..FontSettings::default()
+                },
+            )
+            .ok()
+        });
         let advance = font.metrics('M', px).advance_width.max(1.0);
         let cell_w = advance.round() as usize;
         let line = font
@@ -46,6 +57,7 @@ impl Canvas {
         let cell_h = (line.ascent - line.descent + line.line_gap).ceil() as usize;
         Canvas {
             font,
+            cjk,
             px,
             cell_w,
             cell_h,
@@ -201,7 +213,13 @@ impl Canvas {
 
     fn glyph(&mut self, ch: char) -> (Metrics, Vec<u8>) {
         if !self.glyphs.contains_key(&ch) {
-            let (metrics, bitmap) = self.font.rasterize(ch, self.px);
+            // CJK needs a font that has the glyph; Hack only covers Latin. The fallback
+            // is a system font until a bundled mono CJK subset lands (D14).
+            let font = match (&self.cjk, ch as u32 >= 0x2e80) {
+                (Some(cjk), true) => cjk,
+                _ => &self.font,
+            };
+            let (metrics, bitmap) = font.rasterize(ch, self.px);
             self.glyphs.insert(ch, (metrics, bitmap));
         }
         let (metrics, bitmap) = self.glyphs.get(&ch).expect("inserted above");
