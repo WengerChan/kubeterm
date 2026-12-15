@@ -32,8 +32,9 @@ function from it (`u_strlen`, in `destination_list.rs`). `vendor/gpui_platform_w
 
 Server 2016 (1607) also predates `IDWriteInMemoryFontFileLoader` (Windows 10 1703+), which GPUI's
 DirectWrite text system creates unconditionally. The same vendored platform crate patches
-`direct_write.rs` to skip that loader and use the system font collection as its custom
-collection; `add_fonts` returns an error in this preview (we do not load custom fonts).
+`direct_write.rs` to skip that loader, use the system font collection as its custom
+collection, and requests `IDWriteFactory4` instead of `IDWriteFactory5` (which also requires
+Windows 10 1703). `add_fonts` returns an error in this preview (we do not load custom fonts).
 
 ## What this shell has
 

@@ -54,7 +54,7 @@ impl From<&FontRenderingParams> for gpui_renderer_d3d11::FontRenderingParams {
 pub(crate) fn system_font_rendering_params() -> &'static FontRenderingParams {
     static PARAMS: OnceLock<FontRenderingParams> = OnceLock::new();
     PARAMS.get_or_init(|| unsafe {
-        let factory: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+        let factory: IDWriteFactory4 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
         let params: IDWriteRenderingParams1 =
             factory.CreateRenderingParams().unwrap().cast().unwrap();
         FontRenderingParams {
@@ -84,7 +84,7 @@ pub(crate) struct DirectWriteTextSystem {
 
 struct DirectWriteComponents {
     locale: HSTRING,
-    factory: IDWriteFactory5,
+    factory: IDWriteFactory4,
     text_renderer: TextRendererWrapper,
     system_ui_font_name: SharedString,
     system_subpixel_rendering: bool,
@@ -106,7 +106,7 @@ struct DirectWriteState {
 
 impl DirectWriteTextSystem {
     pub(crate) fn new() -> Result<Self> {
-        let factory: IDWriteFactory5 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        let factory: IDWriteFactory4 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         // Server 2016 (1607) has no IDWriteInMemoryFontFileLoader (1703+); we do
         // not add custom fonts, so use the system collection as the custom one.
         let mut locale = [0u16; LOCALE_NAME_MAX_LENGTH as usize];
@@ -286,7 +286,7 @@ impl DirectWriteState {
 
     fn generate_font_fallbacks(
         fallbacks: &FontFallbacks,
-        factory: &IDWriteFactory5,
+        factory: &IDWriteFactory4,
         system_font_collection: &IDWriteFontCollection1,
     ) -> Result<Option<IDWriteFontFallback>> {
         let fallback_list = fallbacks.fallback_list();
@@ -343,7 +343,7 @@ impl DirectWriteState {
     }
 
     unsafe fn generate_font_features(
-        factory: &IDWriteFactory5,
+        factory: &IDWriteFactory4,
         font_features: &FontFeatures,
     ) -> Result<IDWriteTypography> {
         let direct_write_features = unsafe { factory.CreateTypography()? };
@@ -360,7 +360,7 @@ impl DirectWriteState {
             style,
         }: &Font,
         collection: &IDWriteFontCollection1,
-        factory: &IDWriteFactory5,
+        factory: &IDWriteFactory4,
         system_font_collection: &IDWriteFontCollection1,
         system_ui_font_name: &SharedString,
     ) -> Option<FontInfo> {
@@ -1826,7 +1826,7 @@ fn get_system_ui_font_name() -> SharedString {
 fn is_color_glyph(
     font_face: &IDWriteFontFace3,
     glyph_id: GlyphId,
-    factory: &IDWriteFactory5,
+    factory: &IDWriteFactory4,
 ) -> bool {
     let glyph_run = DWRITE_GLYPH_RUN {
         fontFace: ManuallyDrop::new(Some(unsafe { std::ptr::read(&****font_face) })),
