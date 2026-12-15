@@ -11,8 +11,9 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 
 | 事项 | 状态 |
 |---|---|
-| 设计决策 D1–D26 | 已确认，见 `design.md` |
+| 设计决策 D1–D27 | 已确认，见 `design.md` |
 | UI 全面升级（D26） | ✅ 已实现 + Server 2016 RDP 实测（`b31650a`）：新 tab 条 / 状态条 / 图标 / 圆角分屏与滚动条 / 五个 modal（新建标签、导入、日志、设置、快捷键）/ 程序化窗口图标；修了终端 BGRA 通道交换。截图 `docs/screenshots/2026-12-15-ui-redesign-*.png` |
+| UI 工作台重构（D27） | ✅ 已实现 + Server 2016 RDP 实测（`e94a1fd`）：无边框内嵌标题栏 + 自绘 caption、44px activity rail、248px 会话/连接侧栏、统一画布主题、命令面板 Ctrl+Shift+P、边拖窗口 resize / 双击最大化。截图 `docs/screenshots/2026-12-15-ui-workbench-*.png` / `-win-*.png` |
 | P1 VT 解析 | ✅ 通过 |
 | P2 winpty 真 TTY | ✅ 在 Server 2016 build 14393 上通过（含 session 0） |
 | P3 渲染性能 | ✅ 通过：CPU 光栅 + 终端画布，60fps 刷屏 CPU 43% |
@@ -27,7 +28,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 | 单实例（D7） | ✅ 已实现（`e7eb095`，已实测）：每用户命名管道 `\\.\pipe\kubeterm-<user>`；首次启动创建监听线程并通过 EventLoopProxy 投递消息，再次启动写 `activate` 或 `--open <slug>` 后退出；已有实例聚焦最后一个窗口或打开对应连接 |
 | kubectl 版本管理（D10） | ✅ 已实现（`e7eb095`，已实测）：设置对话框列出已安装版本、设为默认、在后台线程按 `kubectl_mirror` 下载指定版本（PowerShell + TLS 1.2 到 `bin/kubectl/<version>/kubectl.exe`），并可在 UI 编辑 `config.toml` 的 `font` 与 `kubectl_mirror`；导入 kubeconfig 对话框可选 kubectl 版本与标签颜色（写入 connection.toml） |
 | 终端按键编码 | ✅ 已实现并补单测：F1–F12、Insert/Delete、Shift+Tab、带 Shift/Ctrl/Alt 修饰的方向键/Home/End/PageUp/PageDown、Alt+字符前缀、Ctrl+Space/Ctrl+Backspace；Shift+PageUp/PageDown 走回滚；滚轮按指针所在 pane 滚动 |
-| 单元测试 | 71 个（config（含 layout 序列化、kubectl URL、有效 context/namespace）、logs（含 pod JSON）、term（含选择/回滚/选词选行）、canvas（含 2:1 CJK 字体）、theme、icons（app icon）、BGRA/圆角像素、拖拽命中、分屏布局/滚动条几何、按键编码、保存分屏树），`cargo test` 不需要 Windows；可选 headless 预览见上 |
+| 单元测试 | 72 个（config（含 layout 序列化、kubectl URL、有效 context/namespace）、logs（含 pod JSON）、term（含选择/回滚/选词选行）、canvas（含 2:1 CJK 字体）、theme、icons（app icon）、BGRA/圆角像素、拖拽命中、分屏布局/滚动条几何、按键编码、palette 过滤、保存分屏树），`cargo test` 不需要 Windows；可选 headless 预览见上 |
 | CI | `probe` / `checks` / `product` 三个 job，全绿；`product-bin` 分支发布 `kubeterm.exe` 和 `kubeterm.zip` |
 
 ## 在 Server 2016 上验证过的（2026-12-15）
@@ -110,6 +111,15 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
   - 预览工具：`KUBETERM_UI_PREVIEW=1 cargo test preview::render_ui_preview_when_asked` → `target/ui-preview/*.ppm`（headless egui 软光栅，3 遍 pass 等 area 淡入/尺寸稳定；不设环境变量时该测试立即返回）。设计稿截图 `docs/screenshots/2026-12-15-ui-redesign-*.png`（headless 渲染，不是 RDP 截图）。
   - 单测 66→71（BGRA 通道序、圆角填充/焦点描边边界、app icon）；`cargo check --target x86_64-pc-windows-msvc` 通过。
   - **Server 2016 RDP 实测**（CI 构建 `b31650a` → product-bin `8d2e2a5`，会话 2，1440×900，100%）：新 UI 启动成功；标题栏/任务栏换成了新的 `>_` 图标；点「设置」→ 外观 11 个 scheme 缩略卡（当前 Windows Terminal）→ 切 kubectl（1.31.6 默认 / v1.37.4 设为默认）→ 切 终端与网络（旧配置的 font 路径、mirror）；Esc 关；点「帮助」→ 快捷键一览，Esc 关；点「+」→ 新建标签（含 demo 卡片），**点遮罩关闭**；点「日志」→ 连接 pill + namespace + 加载后显示红色错误 notice（demo 是假地址）、「打开日志」自动禁用，Esc；点「导入」→ 两列 6 字段网格，Esc；`Ctrl+Shift+D` 左右分屏 → 聚焦 pane 蓝色圆角描边 + `1/2` `2/2` + 圆角把手；`Ctrl+Shift+Q` 关 pane 后敲 `echo UI2OK` 输出正常（模态的键鼠门控没有破坏终端）。截图：`docs/screenshots/2026-12-15-ui-redesign-win-main.png`、`-win-settings-appearance.png`、`-win-settings-kubectl.png`、`-win-settings-terminal.png`、`-win-shortcuts.png`、`-win-new-tab.png`、`-win-logs.png`、`-win-import.png`、`-win-split.png`、`-win-typing.png`。
+
+- **UI 工作台重构（2026-12-15 晚，D27，构建 `e94a1fd`）**：参考 Nexterm 的 workbench 布局与 OxideTerm 的 "quiet precision" 设计系统（统一画布 / hairline / 双 rail / session tree / command palette）之后重做：
+  - **统一画布**：`bar_bg = window_bg`、`status_bg = window_bg` — 顶栏、侧栏、终端同一底色；层次只用 1px hairline、sunken field 和 hover 高亮（去掉了上一版的顶部渐变与 glow）。
+  - **布局**：40px 内嵌标题栏（左品牌 + `0.1.0`；中间「搜索会话、连接或运行命令… Ctrl+Shift+P」pill；右 sidebar toggle + 三个自绘 caption）／44px 左侧 activity rail（会话、连接、日志；底部 设置、帮助）／248px 侧栏（可关；窗口 <720 时自动隐藏）／36px 平铺 tab 条（活动 tab = 终端底 + 2px 连接色顶线）／终端／26px 状态条。`content_rect()` 变成 sidebar-aware；上区总高 `BAR_HEIGHT = CHROME_HEIGHT + TAB_ROW_HEIGHT = 76`（drag hit-test 的 tab_bar_px 也改成 76）。
+  - **侧栏两页**（rail 切换）：**会话** = 过滤框 + 会话行（kind 图标、name + namespace / `本机 shell`、active accent 底 + 2px 竖条、hover 出现 ×）+ 头部 `+`/底部「新建标签」；**连接** = 过滤框 + 连接行（`ctx … · ns …`）+ 头部/底部「导入 kubeconfig」。点连接行开新 tab。侧栏过滤框是 egui TextEdit（`scope_builder` 固定 rect）；侧栏开关会 `update_layout` 重排终端。
+  - **窗口无边框**：`with_decorations(false)` + Windows `with_undecorated_shadow(true)`；自绘 caption（最小化 / 最大化↔还原 / 关闭；46px 宽、hover 用 surface、关闭 hover 用 theme.danger 白 X）；空 chrome/brand 区域 `drag_started → window.drag_window()`、双击 maximize，四边 5px 内 `drag_resize_window(direction)` + resize 光标（`resize_direction_from_edges`）；`WindowAction::StartWindowDrag / Close` 回 main；`Ctrl+Shift+B` 切侧栏。
+  - **命令面板**：`Ctrl+Shift+P` 或点 pill → 640px 顶部锚定 Modal；search TextEdit 自动 focus；空查询只列「命令」8 条（新建本地标签 / 左右分屏 / 上下分屏 / 导入 kubeconfig / 日志面板 / 设置 / 快捷键与手势 / 显示隐藏侧栏）；输入后搜 title / subtitle / group（含 tab 与连接）；↑↓ 选择、Enter 执行、Esc/遮罩关闭。`Icon` 增加了 Search / SplitRight / SplitDown / Sidebar；调色板/提示文案与 help 表同步加了 Ctrl+Shift+P / Ctrl+Shift+B。
+  - **实测**（Server 2016 RDP，会话 2，1440×900，100%）：frameless 启动成功（无白标题栏）；侧栏 `+` → 新建标签 → 本地终端 tab（会话 2、状态条 `local · shell 本机 BusyBox`）；rail 切连接页 → 点连接 → 新 tab；sidebar toggle 收起后终端铺满（`content_rect` 重排）；`Ctrl+Shift+B` 切回；pill 点击 / `Ctrl+Shift+P` 打开命令面板（需窗口有焦点）；剪贴板粘「设置」→ 过滤 → Enter 打开设置 modal → Esc；双击 chrome 最大化（1440×860 work area）→ caption 还原；拖 chrome 移动窗口；拖右边缘改宽（1280→1380）— 边缘 resize 生效。测试里一度看到的右侧白竖条经 WindowFromPoint 查明是 test 机上的 Explorer 窗口（title=`kubeterm`）从窗口右侧露出，与本程序无关（`WS_CAPTION` 实验也复现过：去掉 caption 后窗口被移动遮住它，条就"消失"）。
+  - 新增 palette 过滤单测（72 个测试）；`cargo check --target x86_64-pc-windows-msvc` 通过；截图 `docs/screenshots/2026-12-15-ui-workbench-*.png`（headless）与 `docs/screenshots/2026-12-15-ui-workbench-win-*.png`（RDP 实测）。中间被否的 v2 设计稿是 commit `d72edca`，未部署。
 
 ## 已修过的坑（避免重踩）
 

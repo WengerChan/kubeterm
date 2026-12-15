@@ -73,7 +73,7 @@ cargo run  --bin term-probe
 ## 测试
 
 - CI：`probe`（探针 P2）、`checks`（fmt + 测试）、`product`（构建 + `--smoke` + 绿包）。
-- 本机：`cargo test`（配置/日志/调色板/拖拽命中/分屏布局/选择与滚动条/选词选行/布局持久化/按键编码/主题与像素，71 个测试，不需要 Windows）。`KUBETERM_UI_PREVIEW=1 cargo test preview::render_ui_preview_when_asked` 可以把界面无窗口渲染成 `target/ui-preview/*.ppm` 设计稿（headless egui 软件光栅）。
+- 本机：`cargo test`（配置/日志/调色板/拖拽命中/分屏布局/选择与滚动条/选词选行/布局持久化/按键编码/主题与像素/命令面板过滤，72 个测试，不需要 Windows）。`KUBETERM_UI_PREVIEW=1 cargo test preview::render_ui_preview_when_asked` 可以把界面无窗口渲染成 `target/ui-preview/*.ppm` 设计稿（headless egui 软件光栅）。
 - 服务器：`kubeterm.exe --smoke` 验证 winpty + BusyBox + 终端模型的产品路径；GUI 要在 RDP 会话里看。
 
 ## 在 Server 2016 上验证过（2026-12-15）
