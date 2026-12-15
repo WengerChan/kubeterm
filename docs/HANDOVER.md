@@ -11,7 +11,8 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 
 | 事项 | 状态 |
 |---|---|
-| 设计决策 D1–D21 | 已确认，见 `design.md` |
+| 设计决策 D1–D26 | 已确认，见 `design.md` |
+| UI 全面升级（D26） | ✅ 已实现 + Server 2016 RDP 实测（`b31650a`）：新 tab 条 / 状态条 / 图标 / 圆角分屏与滚动条 / 五个 modal（新建标签、导入、日志、设置、快捷键）/ 程序化窗口图标；修了终端 BGRA 通道交换。截图 `docs/screenshots/2026-12-15-ui-redesign-*.png` |
 | P1 VT 解析 | ✅ 通过 |
 | P2 winpty 真 TTY | ✅ 在 Server 2016 build 14393 上通过（含 session 0） |
 | P3 渲染性能 | ✅ 通过：CPU 光栅 + 终端画布，60fps 刷屏 CPU 43% |
@@ -108,6 +109,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
   - 修掉一个调色板 bug：softbuffer 是 BGRA 顺序（egui 软件后端用 `ColorFieldOrder::Bgra` 做 swizzle），但终端 canvas 的 RGB 像素之前直接 blit → R/B 交换：Tokyo Night 的底在截图里是 (38,27,26) 的棕色，不是 (26,27,38) 的深蓝。现在 `blit_pane` 逐像素 swizzle，所有 raw fill 走 `bgra()`。
   - 预览工具：`KUBETERM_UI_PREVIEW=1 cargo test preview::render_ui_preview_when_asked` → `target/ui-preview/*.ppm`（headless egui 软光栅，3 遍 pass 等 area 淡入/尺寸稳定；不设环境变量时该测试立即返回）。设计稿截图 `docs/screenshots/2026-12-15-ui-redesign-*.png`（headless 渲染，不是 RDP 截图）。
   - 单测 66→71（BGRA 通道序、圆角填充/焦点描边边界、app icon）；`cargo check --target x86_64-pc-windows-msvc` 通过。
+  - **Server 2016 RDP 实测**（CI 构建 `b31650a` → product-bin `8d2e2a5`，会话 2，1440×900，100%）：新 UI 启动成功；标题栏/任务栏换成了新的 `>_` 图标；点「设置」→ 外观 11 个 scheme 缩略卡（当前 Windows Terminal）→ 切 kubectl（1.31.6 默认 / v1.37.4 设为默认）→ 切 终端与网络（旧配置的 font 路径、mirror）；Esc 关；点「帮助」→ 快捷键一览，Esc 关；点「+」→ 新建标签（含 demo 卡片），**点遮罩关闭**；点「日志」→ 连接 pill + namespace + 加载后显示红色错误 notice（demo 是假地址）、「打开日志」自动禁用，Esc；点「导入」→ 两列 6 字段网格，Esc；`Ctrl+Shift+D` 左右分屏 → 聚焦 pane 蓝色圆角描边 + `1/2` `2/2` + 圆角把手；`Ctrl+Shift+Q` 关 pane 后敲 `echo UI2OK` 输出正常（模态的键鼠门控没有破坏终端）。截图：`docs/screenshots/2026-12-15-ui-redesign-win-main.png`、`-win-settings-appearance.png`、`-win-settings-kubectl.png`、`-win-settings-terminal.png`、`-win-shortcuts.png`、`-win-new-tab.png`、`-win-logs.png`、`-win-import.png`、`-win-split.png`、`-win-typing.png`。
 
 ## 已修过的坑（避免重踩）
 
