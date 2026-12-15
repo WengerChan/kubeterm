@@ -152,7 +152,18 @@ impl Canvas {
     /// rasterises only the new bottom row (spike P3's saving).
     pub fn draw_screen(&mut self, screen: &[Vec<CellData>], previous: Option<&[Vec<CellData>]>) {
         if let Some(previous) = previous {
-            if previous.len() == screen.len() && self.scrolled_by_one(screen, previous) {
+            // Only infer a one-line scroll when the old top row had content.
+            // When the previous screen is all blank, every actually-empty row
+            // would satisfy scrolled_by_one (e.g. the first shell prompt arriving
+            // after an empty first frame), scrolling the prompt off the canvas.
+            let had_content = previous
+                .first()
+                .map(|row| row.iter().any(|cell| !cell.ch.is_whitespace()))
+                .unwrap_or(false);
+            if had_content
+                && previous.len() == screen.len()
+                && self.scrolled_by_one(screen, previous)
+            {
                 self.scroll_up_one_row();
                 self.draw_row(
                     self.rows - 1,

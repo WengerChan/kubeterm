@@ -749,6 +749,7 @@ fn main() {
     if std::env::args().any(|arg| arg == "--smoke") {
         std::process::exit(smoke());
     }
+    window::trace("main enter");
     // Windows rounds a 16 ms wait to its 15.6 ms tick without this; spike P3 needed
     // timeBeginPeriod(1) to keep a 60 fps cadence.
     #[cfg(windows)]
@@ -759,6 +760,7 @@ fn main() {
         }
         unsafe { timeBeginPeriod(1) };
     }
+    window::trace("timeBeginPeriod done");
     let args: Vec<String> = std::env::args().skip(1).collect();
     let open_slug = args
         .iter()
@@ -772,6 +774,7 @@ fn main() {
     if single::forward(&intent) {
         return;
     }
+    window::trace("single forward done");
     let event_loop = match EventLoop::<InstanceMessage>::with_user_event().build() {
         Ok(event_loop) => event_loop,
         Err(error) => {
@@ -779,6 +782,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    window::trace("event loop built");
     let proxy = event_loop.create_proxy();
     single::start_server(move |message| {
         if let Some(slug) = message.strip_prefix("open:") {
@@ -787,7 +791,9 @@ fn main() {
             let _ = proxy.send_event(InstanceMessage::Activate);
         }
     });
+    window::trace("server started");
     let mut app = App::new();
+    window::trace("app created; run_app");
     if let Err(error) = event_loop.run_app(&mut app) {
         eprintln!("kubeterm: {error}");
         std::process::exit(1);
