@@ -4,6 +4,8 @@
 //! the same chrome, rail, sidebar, tab strip, terminal scene and command palette
 //! as the egui build, now drawn by GPUI's DirectX 11 + DirectWrite pipeline.
 
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 mod icons;
 
 use std::{io::Write, ops::Range, time::Duration};
