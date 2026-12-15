@@ -54,6 +54,7 @@
 | D21 | `kubeterm.exe --smoke`：无窗口跑一次本地会话并打印终端屏幕，供 CI 和 WinRM 里的服务器验证 | 服务会话、CI runner、WinRM 都没有桌面但能跑 winpty | 只覆盖本地 shell 一条路径 |
 | D22 | 每个会话的 PATH 前缀 = 该连接选中的 kubectl 目录 + `bin/tools` | 用户要能直接敲 `kubectl get pods`，而不是完整路径；也保证脚本/子进程拿到同一个版本 | PATH 随会话变化；本地 tab 用默认 kubectl |
 | D23 | 一套自绘主题（`src/theme.rs`）与自绘 tab 条：motty 式药丸 tab、连接色圆点、hover 才显示关闭钮、右下角三个低调动作；对话框居中 | 默认 egui 控件成片灰色按钮，像临时拼的；用户要求好看 | chrome 需自己维护布局与命中判定 |
+| D25 | shell 进程退出（`exit` 或崩溃）→ 关闭它所在的 pane；是该 tab 最后一个 pane 就关 tab；窗口空了自动开一个本地 tab | 原实现 `alive` 信号没人读，exit 后 tab 挂着死 pty、键盘输入被丢弃，看起来像卡死 | 退出后 tab 直接消失、看不到最后输出；走与 Ctrl+Shift+Q 相同的关闭路径 |
 | D24 | 配色参考 motty：内置它的 11 个 scheme（Windows Terminal / Dracula / Nord / One Dark / Tokyo Night / Gruvbox Dark / Monokai / Solarized Dark·Light / GitHub Light / One Light），支持 `~/.kubeterm/schemes/*.xresources`；界面 chrome 由 scheme 背景按 motty `paletteFromScheme` 混色派生（暗色：shell+4%、surface+7%、tab+7%、tabHover+12%、tabActive+19%、line+15%…；浅色反向），终端 ANSI/前景/光标也来自 scheme；设置→配色 选择，写 `config.toml` 的 `theme`，重启生效；默认 `tokyo-night` | 一套颜色管终端+界面、可换；用户明确说参考 motty 的配置 | 浅色 scheme 要切 egui light 视觉；自定义方案只解析 Xresources 里 background/foreground/cursorColor/color0..15 |
 
 ## 5. 形态

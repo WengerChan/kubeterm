@@ -34,6 +34,11 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 - `kubeterm.exe --smoke`（WinRM session 0）：winpty + busybox + 终端模型，`uname -a` 输出正确。
 - GUI（RDP session 2）：窗口居中、tab 栏、终端画布、键盘输入（含空格）、中文字体、`+`/`导入`/`日志` 对话框。
 - 集群 tab：`demo · kube-system — kubeterm`；`echo $KUBECONFIG` 指向 `.session-<pid>.yaml`，`cat` 出来 `current-context`、`namespace` 已改，相对证书路径保留。
+- 修 `exit` 卡住（构建 `3763016`，RDP 自动化）：
+  - 现象：tab 里 `exit` 回车后“卡住”——旧提示符还在但输入没反应。
+  - 根因：io 线程在 shell 退出时发 `alive` 信号，UI 从未读 `Session::alive()`；tab 继续显示死掉的 pty，键写进已断开的 control 通道。
+  - 修复：`alive()` 锁存退出（原 `try_recv().is_err()` 会在消息被消费后把死 shell 当活着）；`WindowState::pump` 每帧检查每个 pane，死了就 `remove_pane`（同 Ctrl+Shift+Q），最后一个 pane → 关 tab；窗口空了 → 开一个本地 tab。
+  - 实测：单 tab `exit` → demo tab 关、自动开本地 tab；`Ctrl+Shift+D` 分屏后在 pane 里 `exit` → 只关那个 pane、剩下的铺满；2 个 tab 时 `exit` 一个 → 剩下 1 个 tab。截图：`docs/screenshots/2026-12-15-exit-last-tab.png`、`-exit-split-before/after.png`、`-exit-two-tabs/after.png`。
 - 配色系统参考 motty（构建 `55376ce`，RDP 自动化）：
   - `src/schemes.rs`：移植 motty 的 11 个内置 scheme（同一份颜色/名字），`~/.kubeterm/schemes/*.xresources` 可加自定义；`src/theme.rs::Theme::from_scheme` 按 motty `paletteFromScheme` 的混色规则从背景派生 chrome（shell/surface/tab/tabHover/tabActive/line），`canvas.rs` 的 BG/FG/ANSI 来自 scheme 的 `TermPalette`。
   - 设置 → 配色 下拉 11 项（截图 `2026-12-15-theme-picker.png`/`-theme-picker-list.png`），选 Nord → 保存 → `config.toml` 写入 `theme = "nord"` → 重启后 Nord 生效（`-theme-nord.png`）。另外直接改 config.toml 验证了 Dracula（`-theme-dracula.png`）、GitHub Light 浅色（`-theme-github-light.png`，egui 切 light 视觉）；默认 Tokyo Night（`-theme-tokyo-night.png`）。
