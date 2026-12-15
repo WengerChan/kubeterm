@@ -16,6 +16,7 @@ on:
       - 'src/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'vendor/**'
       - '.github/workflows/ci.yml'
   pull_request:
     paths:
@@ -23,6 +24,7 @@ on:
       - 'src/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'vendor/**'
       - '.github/workflows/ci.yml'
   workflow_dispatch:
 
@@ -212,8 +214,9 @@ jobs:
           Copy-Item $dll.FullName $stage/
           Copy-Item $agent.FullName $stage/
 
-          # BusyBox-w32 (GPLv2): the shell every tab runs
-          Invoke-WebRequest -UseBasicParsing -Uri https://frippery.org/files/busybox/busybox64.exe -OutFile $stage/bin/busybox.exe
+          # BusyBox-w32 (GPLv2): the shell every tab runs. Vendored because the
+          # upstream host answers 403 to CI clouds; see vendor/README.md.
+          Copy-Item vendor/busybox64.exe "$stage/bin/busybox.exe"
 
           # kubectl: the stable release, pinned in the layout under its version
           $stable = (Invoke-WebRequest -UseBasicParsing -Uri https://dl.k8s.io/release/stable.txt).Content.Trim()
