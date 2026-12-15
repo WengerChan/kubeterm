@@ -204,3 +204,4 @@ kubeconfig 的导入交互（粘贴 / 选文件）、日志过滤与高亮、命
 - 2026-12-15：P3 通过（CPU 光栅 + 终端画布，60fps 刷屏 CPU 43%）；产品骨架落地（pty/term/config/session/canvas/window loop），CI 打出绿色 zip；D20、D21 补充。
 - 2026-12-15（续）：多窗口 + 拖标签实现（`src/window.rs`、`src/drag.rs`、`src/pointer.rs`）；拖拽命中判定 7 个单测 + 活动标签 3 个单测，共 30 个测试；Windows 目标 `cargo check` 通过。
 - 2026-12-15（再续）：在 Server 2016 build 14393 RDP 上实测多窗口拖标签通过（拖出建窗、拖入标签栏合并、拖走最后一个标签关源窗口、落在窗口主体不动、幽灵标签、移动后输入/重排）；修复标签栏每帧不清屏导致旧标签和幽灵残影（`41ab090`）。不同 DPI 缩放待测。
+- 2026-12-15（分屏）：分屏 pane 实现并在 Server 2016 RDP 实测通过（`ed0aee5`）：`src/layout.rs` 二叉布局树（拆分/关闭折叠/分隔线拖动/方向焦邻）+ `src/window.rs` 每 pane 独立 session/canvas；`Ctrl+Shift+D/E/Q` 与 `Ctrl+Shift+方向键`、点击聚焦、拖分隔线；带 pane 的 tab 仍可跨窗口搬迁。遗留：winpty resize 重绘会重复旧输出。

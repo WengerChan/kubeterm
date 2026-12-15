@@ -16,8 +16,9 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 | P2 winpty 真 TTY | ✅ 在 Server 2016 build 14393 上通过（含 session 0） |
 | P3 渲染性能 | ✅ 通过：CPU 光栅 + 终端画布，60fps 刷屏 CPU 43% |
 | 产品骨架 | ✅ 可运行：pty / term / config / session / canvas / window loop / logs / dialogs |
-| 多窗口 + Chrome 式拖标签 | ✅ 已在 Server 2016 RDP 实测通过（build 14393，session 2，1440×900，`41ab090`）：拖到别的窗口标签栏 = 合并，拖出所有窗口 = 在该处新建窗口并聚焦，拖走单标签窗口的最后一个标签 = 源窗口关闭，落在原窗口/别的窗口主体 = 不动；拖动中幽灵标签跟光标，移动后的 tab 仍能输入和按窗口尺寸重排。本机 30 个测试通过、Windows 目标 `cargo check` 通过。不同 DPI（≠100%）缩放下的拖拽未测 |
-| 单元测试 | 30 个（config、logs、term、canvas 调色板、拖拽命中判定、活动标签下标），`cargo test` 不需要 Windows |
+| 多窗口 + Chrome 式拖标签 | ✅ 已在 Server 2016 RDP 实测通过（build 14393，session 2，1440×900，`41ab090`）：拖到别的窗口标签栏 = 合并，拖出所有窗口 = 在该处新建窗口并聚焦，拖走单标签窗口的最后一个标签 = 源窗口关闭，落在原窗口/别的窗口主体 = 不动；拖动中幽灵标签跟光标，移动后的 tab 仍能输入和按窗口尺寸重排。该版本本机 30 个测试通过、Windows 目标 `cargo check` 通过。不同 DPI（≠100%）缩放下的拖拽未测 |
+| 分屏 pane | ✅ 已实现并在 Server 2016 RDP 实测（`ed0aee5`）：一个 tab 内可嵌套拆分，每个 pane 是独立 shell 会话、共享该 tab 的 `KUBECONFIG`；焦点 pane 有蓝色边框（raw 像素按 BGRA）。快捷键：`Ctrl+Shift+D` 左右分屏、`Ctrl+Shift+E` 上下分屏、`Ctrl+Shift+Q` 关闭焦点 pane（最后一个 pane 则关 tab）、`Ctrl+Shift+方向键` 切换焦点 pane；鼠标点击 pane 聚焦，拖动分隔线调整比例 |
+| 单元测试 | 37 个（config、logs、term、canvas 调色板、拖拽命中判定、活动标签下标、分屏布局树 7 个），`cargo test` 不需要 Windows |
 | CI | `probe` / `checks` / `product` 三个 job，全绿；`product-bin` 分支发布 `kubeterm.exe` 和 `kubeterm.zip` |
 
 ## 在 Server 2016 上验证过的（2026-12-15）
@@ -32,6 +33,14 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
   - 拖到本窗口/另一窗口的终端主体 → 不做任何变化；拖动中目标窗口显示幽灵标签（`local`）。
   - 移动后的 `local` 标签里 `echo MOVED-OK; uname -a` 正常输出，缩窄窗口后换行正确。
   - 截图：`docs/screenshots/2026-12-15-drag-ghost.png`、`2026-12-15-drag-merged.png`、`2026-12-15-two-windows-typing.png`。
+- 分屏 pane（构建 `ed0aee5`，同样用 RDP 里 Win32 鼠标/键盘自动化）：
+  - 当前 tab 按 `Ctrl+Shift+D` → 左右两 pane；左右各输入 `echo LEFT-PANE` / `echo RIGHT-PANE` 输出到各自 pane，点击左 pane 后焦点边框移动、输入进入左 pane。
+  - 在左 pane 按 `Ctrl+Shift+E` → 左列上下再拆一个 pane（三层嵌套），新 pane 自动聚焦并可输入 `echo BOTTOM-LEFT`。
+  - 拖动竖直分隔线把左列拖宽 → 左右 pane 重新布局；`Ctrl+Shift+方向键` 把焦点移到右侧 pane 并输入 `echo NAV-RIGHT` 正常。
+  - `Ctrl+Shift+Q` 关闭焦点 pane，父 split 折叠，剩余 pane 保留焦点边框。
+  - 带两个 pane 的 tab 拖到窗口外 → 两个 pane 一起搬到新窗口并重绘，源窗口关闭。
+  - 截图：`docs/screenshots/2026-12-15-split-horizontal.png`、`2026-12-15-split-nested.png`。
+  - 发现：拖动分隔线/缩放窗口触发 winpty `set_size` 重排时，终端里已有输出可能出现重复行/错位（窗口 resize 与分屏共用同一路径，属于未解决的 winpty resize 重绘风险）。
 - 截图其余在 `docs/screenshots/`。
 
 ## 已修过的坑（避免重踩）
@@ -41,6 +50,8 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 - 多窗口性能：pty 轮询（`pump`）从 `paint` 里拆出来，放在 `about_to_wait` 的 16ms 轮询里；只有活跃终端有新输出才请求重绘，否则每个窗口都会以 60fps 空转。
 - softbuffer 会交回上一帧的像素，`egui_software_backend` 只把非透明形状混合上去、不会清屏 → 标签栏每帧必须先把背景清掉（`src/window.rs` 的 `bytes[..bar_px*w].fill(...)`），否则删 tab、移动 tab、拖拽幽灵都会留下残影（在 RDP 实测里发现并修掉，`41ab090`）。
 - 标签命中判定是纯函数（`src/drag.rs` 的 `hit_test`）：窗口客户区矩形按物理像素、标签栏高度按各窗口 DPI 计算，最近聚焦/新建的窗口在顶层接收重叠落点。
+- 分屏布局是纯树（`src/layout.rs`）：`Leaf(pane)` / `Split{orientation, ratio, first, second}`，几何按窗口本地物理像素计算；命中分隔线/焦点邻居/移除叶子折叠父 split 都有单测。每个 pane 有自己的 `Canvas` 和终端网格，布局变化时 `Canvas::resize` 复用字体和字形缓存（不重新解析字体）。切换焦点时旧 pane 的 `previous_screen` 置空强制全量重绘，否则旧光标会留在画布上。
+- 分屏拖分隔线时窗口/终端尺寸在每一帧都变化，`Session::resize` 会反复调用 winpty `set_size`；winpty 重排重绘会把旧输出重复吐进终端模型（实测看到重复行），这是已知的 winpty resize 重绘问题，和窗口 resize 同源。
 - 排版按列不按字符（宽字符 2 列）。
 - winpty：读管道到 EOF 会永久挂起（轮询 `PeekNamedPipe`）；子进程打印完立刻退出时最后一帧不冲（探针里停 1 秒）；环境块是替换不是合并（必须继承父进程环境）；默认 MSVC 构建缺 `vcruntime140.dll` → 必须 `+crt-static`。
 - WinRM：`cmd.exe` 8191 字符限制（PSRP 传大文件）；Server 2016 的 PowerShell 默认不启用 TLS 1.2（下载 GitHub/dl.k8s.io 要显式设）。
@@ -56,7 +67,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 **构建/测试**
 
 ```sh
-cargo test                 # 30 个单测（macOS 也能跑）
+cargo test                 # 37 个单测（macOS 也能跑）
 cargo check --target x86_64-pc-windows-msvc   # 类型检查 Windows 后端
 ```
 
@@ -94,14 +105,13 @@ kubeconfig.yaml   集群 kubeconfig
 
 ## 还没做（下一步候选）
 
-1. 分屏 pane（现在一个 tab 一个 pane）
-2. 选中 / 复制粘贴 / 滚动条
-3. 日志面板的 pod 选择器（现在是输入框 + selector 解析；解析只在单测验过）
-4. 会话状态栏（连接 · context · namespace · kubectl 版本）与 tab 颜色条（D16 只做了标题）
-5. 内嵌 CJK 等宽字体（当前终端 CJK 走系统字体回退）
-6. 真实集群上的 `kubectl exec -it` / vim 交互、resize 重绘
-7. 不同 DPI（≠100%）缩放下的跨窗口拖拽实测（目前只在 100% 缩放的 1440×900 RDP 里验证）
-8. 自动更新、签名、安装包（v1 暂不做）
+1. 选中 / 复制粘贴 / 滚动条
+2. 日志面板的 pod 选择器（现在是输入框 + selector 解析；解析只在单测验过）
+3. 会话状态栏（连接 · context · namespace · kubectl 版本）与 tab 颜色条（D16 只做了标题）
+4. 内嵌 CJK 等宽字体（当前终端 CJK 走系统字体回退）
+5. 真实集群上的 `kubectl exec -it` / vim 交互、resize 重绘（含上面发现的 winpty resize 后旧输出重复行）
+6. 不同 DPI（≠100%）缩放下的跨窗口拖拽实测（目前只在 100% 缩放的 1440×900 RDP 里验证）
+7. 自动更新、签名、安装包（v1 暂不做）
 
 ## 不在本仓库里 / 需要留意
 
