@@ -2105,7 +2105,10 @@ impl WindowState {
             .get(&egui::ViewportId::ROOT)
             .map(|output| output.repaint_delay)
             .unwrap_or(Duration::from_secs(1));
-        self.next_frame = Instant::now() + egui_delay.min(Duration::from_millis(200));
+        // egui asks for a long idle delay (e.g. 1s+); the old 200 ms cap made
+        // the window repaint 5x/s while completely idle. Keep responsive egui
+        // animation delays as-is, but cap idle at 1s instead.
+        self.next_frame = Instant::now() + egui_delay.min(Duration::from_secs(1));
         if urgent {
             self.next_frame = Instant::now();
         }
