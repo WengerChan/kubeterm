@@ -116,6 +116,7 @@ impl App {
         let window = event_loop
             .create_window(attributes)
             .map_err(|error| format!("could not create the window: {error}"))?;
+        fit_window_to_work_area(&window);
         let window_id = window.id();
         let num_id = self.next_window_id;
         self.next_window_id += 1;
@@ -759,6 +760,81 @@ fn saved_window_position(
             let y = origin.y + ((60.0 + index as f64 * 30.0) * scale) as i32;
             PhysicalPosition::new(x, y)
         })
+    }
+}
+
+/// The primary screen's work area (the monitor minus the taskbar / dock), in
+/// physical pixels. Windows only gives this through SystemParametersInfo.
+#[cfg(windows)]
+fn screen_work_area() -> Option<(i32, i32, i32, i32)> {
+    #[repr(C)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    unsafe extern "system" {
+        fn SystemParametersInfoW(
+            action: u32,
+            param: u32,
+            out: *mut std::ffi::c_void,
+            win_ini: u32,
+        ) -> i32;
+    }
+    const SPI_GETWORKAREA: u32 = 0x0030;
+    let mut rect = Rect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: SPI_GETWORKAREA fills the caller's RECT in physical pixels; 0 = read.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            &mut rect as *mut Rect as *mut std::ffi::c_void,
+            0,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    Some((
+        rect.left,
+        rect.top,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+    ))
+}
+
+#[cfg(not(windows))]
+fn screen_work_area() -> Option<(i32, i32, i32, i32)> {
+    None
+}
+
+/// Keeps a freshly created/restored window inside the working area. Centering on
+/// the full monitor put a 1280x800 window's bottom edge behind the 40 px taskbar
+/// (the pane status strip at the bottom was then invisible). Only windows whose
+/// centre is on the primary monitor are clamped; SPI_GETWORKAREA is per-primary.
+fn fit_window_to_work_area(window: &Window) {
+    let Some((wx, wy, ww, wh)) = screen_work_area() else {
+        return;
+    };
+    let Ok(pos) = window.outer_position() else {
+        return;
+    };
+    let size = window.outer_size();
+    let (ow, oh) = (size.width as i32, size.height as i32);
+    let (cx, cy) = (pos.x + ow / 2, pos.y + oh / 2);
+    if cx < wx || cx >= wx + ww || cy < wy || cy >= wy + wh {
+        return;
+    }
+    let x = pos.x.min(wx + ww - ow).max(wx);
+    let y = pos.y.min(wy + wh - oh).max(wy);
+    if (x, y) != (pos.x, pos.y) {
+        let _ = window.set_outer_position(PhysicalPosition::new(x, y));
     }
 }
 
