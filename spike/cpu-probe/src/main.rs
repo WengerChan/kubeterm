@@ -37,7 +37,7 @@ const CPU_PCT: f32 = 50.0;
 enum Phase {
     Idle,
     Typing,
-    Flood,
+    Flood60,
     Flood30,
     Done,
 }
@@ -47,7 +47,7 @@ impl Phase {
         match self {
             Phase::Idle => "idle",
             Phase::Typing => "typing",
-            Phase::Flood => "flood",
+            Phase::Flood60 => "flood60",
             Phase::Flood30 => "flood30",
             Phase::Done => "done",
         }
@@ -56,8 +56,8 @@ impl Phase {
     fn next(self) -> Phase {
         match self {
             Phase::Idle => Phase::Typing,
-            Phase::Typing => Phase::Flood,
-            Phase::Flood => Phase::Flood30,
+            Phase::Typing => Phase::Flood60,
+            Phase::Flood60 => Phase::Flood30,
             Phase::Flood30 => Phase::Done,
             Phase::Done => Phase::Done,
         }
@@ -187,7 +187,7 @@ impl Probe {
                     self.push_line();
                 }
             }
-            Phase::Flood | Phase::Flood30 => self.push_line(),
+            Phase::Flood60 | Phase::Flood30 => self.push_line(),
             Phase::Done => {}
         }
     }
@@ -256,9 +256,9 @@ impl Probe {
             Phase::Idle => Duration::from_millis(500),
             // A keypress must be painted now; 60 Hz is the ceiling.
             Phase::Typing => Duration::from_millis(16),
-            // As fast as a frame can be drawn.
-            Phase::Flood => Duration::ZERO,
-            // The optimisation under test: at most 30 frames a second.
+            // 60 a second: the rate a terminal is expected to hold.
+            Phase::Flood60 => Duration::from_millis(16),
+            // Half that, for a machine that is already busy.
             Phase::Flood30 => FLOOD_CAP,
             Phase::Done => Duration::from_secs(3600),
         }
@@ -308,7 +308,7 @@ impl Probe {
                 stats.pct_samples(&stats.raster_ms, 0.5),
                 stats.pct_samples(&stats.raster_ms, 0.95),
             ));
-            if stats.name == "flood" || stats.name == "flood30" || stats.name == "typing" {
+            if stats.name == "flood60" || stats.name == "flood30" || stats.name == "typing" {
                 // A capped phase's interval is the cap, so only what a frame costs
                 // says whether the window kept up.
                 let work = stats.work_ms();
