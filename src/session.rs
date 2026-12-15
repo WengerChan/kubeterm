@@ -16,11 +16,6 @@ use crate::logs;
 use crate::pty::{self, Control, Pty};
 use crate::term::{CellData, Terminal};
 
-/// Start every shell in a UTF-8 console. Without this the winpty hidden console
-/// defaults to the system codepage (GBK on Chinese Windows) and both input and
-/// kubectl's UTF-8 output turn into mojibake.
-const SHELL_UTF8: &str = "chcp.com 65001 >/dev/null 2>&1; exec sh";
-
 /// What a tab shows in its title and status bar (design D16).
 #[derive(Debug, Clone)]
 pub struct Identity {
@@ -85,7 +80,7 @@ impl Session {
         Self::spawn(
             Identity::local(),
             &busybox,
-            &["sh", "-c", SHELL_UTF8],
+            &["sh"],
             config::session_env(None),
             home.as_deref(),
             cols,
@@ -118,7 +113,7 @@ impl Session {
         Self::spawn(
             identity,
             &busybox,
-            &["sh", "-c", SHELL_UTF8],
+            &["sh"],
             env,
             home.as_deref(),
             cols,

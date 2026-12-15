@@ -513,6 +513,14 @@ pub fn session_env(kubeconfig: Option<&Path>) -> Vec<(String, String)> {
             format!("{}{sep}{current}", tools.to_string_lossy()),
         ));
     }
+    // BusyBox ash reads $ENV for interactive shells. That profile sets the
+    // console codepage to UTF-8 without wrapping the shell in a second process
+    // (a `sh -c "chcp ...; exec sh"` wrapper doubled every shell and hid the
+    // initial prompt). ENV is harmless on the non-Windows dev host.
+    let shell_env = data_dir().join("shell.env");
+    let _ = fs::create_dir_all(data_dir());
+    let _ = fs::write(&shell_env, "chcp.com 65001 >/dev/null 2>&1\n");
+    env.push(("ENV".to_string(), shell_env.to_string_lossy().into_owned()));
     env
 }
 
