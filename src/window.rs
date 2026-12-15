@@ -358,23 +358,33 @@ impl Tab {
 
     /// Closes the focused pane, keeping at least one pane. Returns false when only
     /// one pane is left (the caller closes the tab instead).
-    fn remove_focused_pane(&mut self) -> bool {
+    /// Removes one pane by id from a split tab. Returns false when it is the last
+    /// pane (the caller then closes the whole tab).
+    fn remove_pane(&mut self, pane_id: u64) -> bool {
         if self.panes.len() <= 1 {
             return false;
         }
-        let pane_id = self.focused_pane;
         if let Some(index) = self.panes.iter().position(|pane| pane.id == pane_id) {
             let pane = self.panes.remove(index);
             pane.session.kill();
+        } else {
+            return false;
         }
         self.layout.remove_pane(pane_id);
-        if let Some(next) = self.layout.any_pane() {
-            self.focused_pane = next;
-        } else if let Some(pane) = self.panes.first() {
-            self.focused_pane = pane.id;
+        if self.focused_pane == pane_id {
+            if let Some(next) = self.layout.any_pane() {
+                self.focused_pane = next;
+            } else if let Some(pane) = self.panes.first() {
+                self.focused_pane = pane.id;
+            }
         }
         self.mark_all_dirty();
         true
+    }
+
+    fn remove_focused_pane(&mut self) -> bool {
+        let pane_id = self.focused_pane;
+        self.remove_pane(pane_id)
     }
 
     fn focused_pane_mut(&mut self) -> Option<&mut Pane> {
@@ -794,6 +804,7 @@ impl WindowState {
     /// Returns true when a visible pane produced output and the window should repaint.
     pub(crate) fn pump(&mut self) -> bool {
         let mut active_got_output = false;
+        let mut exited: Vec<u64> = Vec::new();
         for (tab_index, tab) in self.tabs.iter_mut().enumerate() {
             for pane in tab.panes.iter_mut() {
                 if pane.session.pump() {
@@ -801,6 +812,9 @@ impl WindowState {
                     if tab_index == self.active {
                         active_got_output = true;
                     }
+                }
+                if !pane.session.alive() {
+                    exited.push(pane.id);
                 }
             }
         }
@@ -827,6 +841,11 @@ impl WindowState {
                         active_got_output = true;
                     }
                 }
+            }
+        }
+        for pane_id in exited {
+            if self.close_exited_pane(pane_id) {
+                active_got_output = true;
             }
         }
         if let Some(dialog) = self.logs.as_mut() {
@@ -1095,6 +1114,34 @@ impl WindowState {
             }
             Err(error) => eprintln!("kubeterm: could not split pane: {error}"),
         }
+    }
+
+    /// A shell process ended (the user typed `exit`, or it died): close its pane
+    /// the way Ctrl+Shift+Q does, or the tab if it was the last pane. Without this
+    /// the tab stayed alive-looking on a dead pty and swallowed every key.
+    fn close_exited_pane(&mut self, pane_id: u64) -> bool {
+        let Some(tab_index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.panes.iter().any(|pane| pane.id == pane_id))
+        else {
+            return false;
+        };
+        if self.tabs[tab_index].panes.len() > 1 {
+            self.tabs[tab_index].remove_pane(pane_id);
+        } else {
+            self.tabs[tab_index].kill_all();
+            self.tabs.remove(tab_index);
+            self.active = active_after_removal(self.active, tab_index, self.tabs.len());
+            if self.tabs.is_empty() {
+                self.open_tab(Open::Local);
+            }
+        }
+        self.layout_dirty = true;
+        self.update_layout();
+        self.refresh_title();
+        self.next_frame = Instant::now();
+        true
     }
 
     fn close_focused_pane(&mut self) {

@@ -70,6 +70,9 @@ pub struct Session {
     control: Sender<Control>,
     output: Receiver<Vec<u8>>,
     alive: Receiver<()>,
+    /// Latched once the io thread has reported the process gone. `alive` must
+    /// stay false after the message has been consumed once.
+    dead: bool,
 }
 
 impl Session {
@@ -160,6 +163,7 @@ impl Session {
             control,
             output: output_rx,
             alive: alive_rx,
+            dead: false,
         })
     }
 
@@ -245,8 +249,23 @@ impl Session {
         let _ = self.control.send(Control::Resize(cols as u16, rows as u16));
     }
 
-    pub fn alive(&self) -> bool {
-        self.alive.try_recv().is_err()
+    /// True while the child process (and its io thread) is still running.
+    ///
+    /// The io thread sends one `()` when the shell exits. That message is latched:
+    /// after the first read `alive` stays false, otherwise the second call would
+    /// see the disconnected channel as an error and claim the dead shell is alive
+    /// again.
+    pub fn alive(&mut self) -> bool {
+        if self.dead {
+            return false;
+        }
+        match self.alive.try_recv() {
+            Ok(()) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.dead = true;
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+        }
     }
 
     pub fn kill(&self) {
