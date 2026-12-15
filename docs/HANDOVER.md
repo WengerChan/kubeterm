@@ -151,7 +151,7 @@ kubeconfig.yaml   集群 kubeconfig
 
 1. 真实集群上的 `kubectl exec -it` / vim 交互、resize 重绘（本轮连续窗口缩窄后 `seq 1 40` 已无重复行，但真实集群仍要复测）
 2. 不同 DPI（≠100%）缩放下的跨窗口拖拽实测（目前只在 100% 缩放的 1440×900 RDP 里验证）
-3. 终端中文剪贴板粘贴在 chcp 65001 下会显示 `????`（UTF-8 文件 `cat` 输出正常）；Winpty input 编码待查
+3. 终端中文剪贴板粘贴：chcp 65001 下显示 `????`，chcp 936 下变成 `治彩` 等错字（UTF-8 文件 `cat` 输出正常）；`set +o emacs` 无效，疑似 busybox-w32 在老 Windows Server 2016 上的 Unicode console input 限制（see busybox-w32 issue #386）；尚未解决
 4. 公网 `dl.k8s.io` 下载按用户要求不测（本地 HTTP mirror 已验证完整流程）
 5. 自动更新、签名、安装包（v1 暂不做）
 
