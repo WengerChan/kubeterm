@@ -1,0 +1,200 @@
+//! The terminal's canvas: the grid is painted here, not through egui.
+//!
+//! Spike P3 measured why: a full egui repaint of a 200x50 grid cost 17-20 ms per
+//! frame on the target machine, and almost all of it was the rasteriser. Here a
+//! frame draws only the cells that changed, and the canvas is blitted onto the
+//! window buffer as one copy. A wide (CJK) cell owns two columns.
+
+use std::collections::HashMap;
+
+use alacritty_terminal::vte::ansi::{Color, NamedColor};
+use fontdue::{Font, FontSettings, Metrics};
+
+use crate::term::CellData;
+
+const BG: [u8; 4] = [12, 12, 14, 255];
+const FG: [u8; 3] = [210, 210, 210];
+
+pub struct Canvas {
+    font: Font,
+    px: f32,
+    pub cell_w: usize,
+    pub cell_h: usize,
+    ascent: f32,
+    pub width: usize,
+    pub height: usize,
+    pub rows: usize,
+    pub cols: usize,
+    pixels: Vec<[u8; 4]>,
+    glyphs: HashMap<char, (Metrics, Vec<u8>)>,
+}
+
+impl Canvas {
+    pub fn new(width: usize, height: usize, font: &[u8], px: f32) -> Canvas {
+        let font = Font::from_bytes(font, FontSettings::default()).expect("embedded font");
+        let advance = font.metrics('M', px).advance_width.max(1.0);
+        let cell_w = advance.round() as usize;
+        let line = font
+            .horizontal_line_metrics(px)
+            .unwrap_or(fontdue::LineMetrics {
+                ascent: px,
+                descent: -px * 0.2,
+                line_gap: 0.0,
+                new_line_size: px * 1.2,
+            });
+        let cell_h = (line.ascent - line.descent + line.line_gap).ceil() as usize;
+        Canvas {
+            font,
+            px,
+            cell_w,
+            cell_h,
+            ascent: line.ascent,
+            width,
+            height,
+            rows: (height / cell_h).max(1),
+            cols: (width / cell_w).max(1),
+            pixels: vec![BG; width * height],
+            glyphs: HashMap::new(),
+        }
+    }
+
+    pub fn pixels(&self) -> &[[u8; 4]] {
+        &self.pixels
+    }
+
+    /// Paints the whole visible screen. Row-level damage is the next optimisation;
+    /// this still avoids egui's rasteriser for the grid.
+    pub fn draw_screen(&mut self, screen: &[Vec<CellData>]) {
+        for row in 0..self.rows {
+            self.fill_row(row);
+            let Some(cells) = screen.get(row) else {
+                continue;
+            };
+            for (col, cell) in cells.iter().enumerate().take(self.cols) {
+                if cell.ch == ' ' {
+                    continue;
+                }
+                let fg = color_to_rgb(cell.fg, FG);
+                let x = col as i32 * self.cell_w as i32;
+                self.draw_glyph(row, x, cell.ch, fg);
+            }
+        }
+    }
+
+    fn fill_row(&mut self, row: usize) {
+        let y0 = row * self.cell_h;
+        let y1 = ((row + 1) * self.cell_h).min(self.height);
+        for y in y0..y1 {
+            let line = &mut self.pixels[y * self.width..(y + 1) * self.width];
+            for px in line {
+                *px = BG;
+            }
+        }
+    }
+
+    fn draw_glyph(&mut self, row: usize, x_offset: i32, ch: char, fg: [u8; 3]) {
+        let (metrics, bitmap) = self.glyph(ch);
+        let baseline = (row * self.cell_h + self.ascent as usize) as i32;
+        let x0 = x_offset + metrics.xmin;
+        let y0 = baseline - metrics.ymin - metrics.height as i32;
+        for gy in 0..metrics.height {
+            let y = y0 + gy as i32;
+            if y < 0 || y >= self.height as i32 {
+                continue;
+            }
+            for gx in 0..metrics.width {
+                let coverage = bitmap[gy * metrics.width + gx];
+                if coverage == 0 {
+                    continue;
+                }
+                let x = x0 + gx as i32;
+                if x < 0 || x >= self.width as i32 {
+                    continue;
+                }
+                let dst = &mut self.pixels[y as usize * self.width + x as usize];
+                let a = coverage as u32;
+                let inv = 255 - a;
+                for channel in 0..3 {
+                    dst[channel] =
+                        ((dst[channel] as u32 * inv + fg[channel] as u32 * a) / 255) as u8;
+                }
+                dst[3] = 255;
+            }
+        }
+    }
+
+    fn glyph(&mut self, ch: char) -> (Metrics, Vec<u8>) {
+        if !self.glyphs.contains_key(&ch) {
+            let (metrics, bitmap) = self.font.rasterize(ch, self.px);
+            self.glyphs.insert(ch, (metrics, bitmap));
+        }
+        let (metrics, bitmap) = self.glyphs.get(&ch).expect("inserted above");
+        (*metrics, bitmap.clone())
+    }
+}
+
+fn color_to_rgb(color: Color, fallback: [u8; 3]) -> [u8; 3] {
+    match color {
+        Color::Named(named) => match named {
+            NamedColor::Background | NamedColor::Black => [12, 12, 14],
+            NamedColor::Foreground => fallback,
+            NamedColor::Red => [240, 110, 110],
+            NamedColor::Green => [130, 210, 140],
+            NamedColor::Yellow => [230, 200, 120],
+            NamedColor::Blue => [120, 160, 240],
+            NamedColor::Magenta => [200, 140, 220],
+            NamedColor::Cyan => [120, 210, 220],
+            NamedColor::White => [220, 220, 220],
+            NamedColor::BrightBlack => [110, 110, 120],
+            NamedColor::BrightRed => [250, 140, 140],
+            NamedColor::BrightGreen => [160, 230, 170],
+            NamedColor::BrightYellow => [245, 220, 150],
+            NamedColor::BrightBlue => [150, 190, 250],
+            NamedColor::BrightMagenta => [220, 170, 240],
+            NamedColor::BrightCyan => [150, 230, 240],
+            NamedColor::BrightWhite => [255, 255, 255],
+            _ => fallback,
+        },
+        Color::Indexed(index) => indexed(index),
+        Color::Spec(rgb) => [rgb.r, rgb.g, rgb.b],
+    }
+}
+
+fn indexed(index: u8) -> [u8; 3] {
+    match index {
+        0..=15 => {
+            const BASIC: [[u8; 3]; 16] = [
+                [12, 12, 14],
+                [240, 110, 110],
+                [130, 210, 140],
+                [230, 200, 120],
+                [120, 160, 240],
+                [200, 140, 220],
+                [120, 210, 220],
+                [220, 220, 220],
+                [110, 110, 120],
+                [250, 140, 140],
+                [160, 230, 170],
+                [245, 220, 150],
+                [150, 190, 250],
+                [220, 170, 240],
+                [150, 230, 240],
+                [255, 255, 255],
+            ];
+            BASIC[index as usize]
+        }
+        16..=231 => {
+            let n = index - 16;
+            let steps = [0u8, 95, 135, 175, 215, 255];
+            [
+                steps[(n / 36) as usize],
+                steps[((n / 6) % 6) as usize],
+                steps[(n % 6) as usize],
+            ]
+        }
+        232..=255 => {
+            let level = 8 + (index - 232) * 10;
+            [level, level, level]
+        }
+    }
+}

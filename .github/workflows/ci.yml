@@ -13,10 +13,16 @@ on:
     branches: [main]
     paths:
       - 'spike/**'
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - '.github/workflows/ci.yml'
   pull_request:
     paths:
       - 'spike/**'
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - '.github/workflows/ci.yml'
   workflow_dispatch:
 
@@ -152,3 +158,63 @@ jobs:
 
       - name: P1 - VT parsing and grid (5 tests)
         run: cargo test --locked --bin term-probe
+
+  product:
+    # The app itself. Same static-CRT reason as the probe: the target machine has no
+    # VC++ redistributable, and the zip has to run where nothing was installed.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: cache cargo and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            spike -> target
+            spike/cpu-probe -> target
+          key: product
+
+      - name: formatting
+        run: cargo fmt --check
+
+      - name: tests (config, the parts that run without a pty)
+        run: cargo test --locked
+
+      - name: build
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build --release --locked 2>&1 | tee build.log
+
+      - name: upload the app
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kubeterm
+          path: |
+            target/release/kubeterm.exe
+            build.log
+          if-no-files-found: warn
+
+      - name: publish the app to the product-bin branch
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/publish" && cd "$RUNNER_TEMP/publish"
+          cp "$GITHUB_WORKSPACE/build.log" . 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE/target/release/kubeterm.exe" . 2>/dev/null || true
+          git init -q -b product-bin
+          git add -A
+          git -c user.name="kubeterm ci" -c user.email="ci@kubeterm.invalid" commit -qm "kubeterm build ${GITHUB_SHA:0:7}" || true
+          git push -q --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" product-bin

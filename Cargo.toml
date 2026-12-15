@@ -1,0 +1,25 @@
+[package]
+name = "kubeterm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# Terminal model: the VT parser and grid, proved in spike P1.
+alacritty_terminal = "0.26"
+# Windows PTY on Server 2016: winpty, proved in spike P2.
+# (2019+ can take ConPTY later; winpty works everywhere, so it is the only backend
+# for now.)
+# UI chrome (tab bar, settings) and input: egui on a CPU rasteriser, proved in P3.
+egui = "0.34"
+egui-winit = "0.34"
+egui_software_backend = { version = "0.0.3", default-features = false, features = ["std"] }
+winit = "0.30"
+softbuffer = "0.4"
+bytemuck = "1"
+# Glyph rasterisation for the terminal's own canvas.
+fontdue = "0.9"
+
+serde = { version = "1", features = ["derive"] }
+serde_yaml = "0.9"
+toml = "0.8"

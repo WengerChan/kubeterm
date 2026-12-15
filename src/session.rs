@@ -1,0 +1,204 @@
+//! One open session: a pty, a terminal model, and the thread that moves bytes
+//! between them.
+//!
+//! The trait is the seam: `pty` hides winpty/ConPTY, `term` hides escape sequences.
+//! A session owns both and exposes only what a tab needs: feed it user input, drain
+//! its output, resize it, close it.
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::thread;
+use std::time::Duration;
+
+use crate::config;
+use crate::pty::{self, Control, Pty};
+use crate::term::{CellData, Terminal};
+
+/// What a tab shows in its title and status bar (design D16).
+#[derive(Debug, Clone)]
+pub struct Identity {
+    pub name: String,
+    pub context: Option<String>,
+    pub namespace: Option<String>,
+    pub kubectl: Option<String>,
+}
+
+impl Identity {
+    pub fn local() -> Identity {
+        Identity {
+            name: "local".into(),
+            context: None,
+            namespace: None,
+            kubectl: None,
+        }
+    }
+}
+
+pub struct Session {
+    pub identity: Identity,
+    pub terminal: Terminal,
+    pub cols: usize,
+    pub rows: usize,
+    control: Sender<Control>,
+    output: Receiver<Vec<u8>>,
+    alive: Receiver<()>,
+}
+
+impl Session {
+    /// A shell with no cluster: the local tab.
+    pub fn local(cols: usize, rows: usize) -> io::Result<Session> {
+        let busybox = config::busybox();
+        Self::spawn(
+            Identity::local(),
+            &busybox,
+            &["sh"],
+            config::session_env(None),
+            cols,
+            rows,
+        )
+    }
+
+    /// A cluster tab: a shell whose KUBECONFIG pins this connection's context and
+    /// namespace (design D19). The shell is the bundled BusyBox (design D4).
+    pub fn connection(
+        connection: &config::Connection,
+        cols: usize,
+        rows: usize,
+    ) -> io::Result<Session> {
+        let derived = config::derive_kubeconfig(connection)?;
+        let identity = Identity {
+            name: connection.file.name.clone(),
+            context: connection.file.context.clone(),
+            namespace: connection.file.namespace.clone(),
+            kubectl: connection.file.kubectl.clone(),
+        };
+        let env = config::session_env(Some(&derived));
+        let busybox = config::busybox();
+        Self::spawn(identity, &busybox, &["sh"], env, cols, rows)
+    }
+
+    fn spawn(
+        identity: Identity,
+        program: &PathBuf,
+        args: &[&str],
+        env: Vec<(String, String)>,
+        cols: usize,
+        rows: usize,
+    ) -> io::Result<Session> {
+        let dll = config::winpty_dll();
+        let shell = pty::spawn(
+            &program.to_string_lossy(),
+            args,
+            None,
+            &env,
+            cols as u16,
+            rows as u16,
+            &dll.to_string_lossy(),
+        )?;
+        let (control, control_rx) = channel::<Control>();
+        let (output, output_rx) = channel::<Vec<u8>>();
+        let (replies, replies_rx) = channel::<Vec<u8>>();
+        let (alive_tx, alive_rx) = channel::<()>();
+        let terminal = Terminal::new(cols, rows, replies);
+        thread::Builder::new()
+            .name("kubeterm-pty".into())
+            .spawn(move || io_loop(shell.pty, control_rx, replies_rx, output, alive_tx))
+            .map_err(io::Error::other)?;
+        Ok(Session {
+            identity,
+            terminal,
+            cols,
+            rows,
+            control,
+            output: output_rx,
+            alive: alive_rx,
+        })
+    }
+
+    /// Feeds all pending pty output into the terminal. Returns true if anything
+    /// arrived (the caller then repaints).
+    pub fn pump(&mut self) -> bool {
+        let mut got = false;
+        while let Ok(bytes) = self.output.try_recv() {
+            self.terminal.feed(&bytes);
+            got = true;
+        }
+        got
+    }
+
+    pub fn write(&self, bytes: &[u8]) {
+        let _ = self.control.send(Control::Write(bytes.to_vec()));
+    }
+
+    pub fn resize(&mut self, cols: usize, rows: usize) {
+        if cols == self.cols && rows == self.rows {
+            return;
+        }
+        self.cols = cols;
+        self.rows = rows;
+        self.terminal.resize(cols, rows);
+        let _ = self.control.send(Control::Resize(cols as u16, rows as u16));
+    }
+
+    pub fn alive(&self) -> bool {
+        self.alive.try_recv().is_err()
+    }
+
+    pub fn kill(&self) {
+        let _ = self.control.send(Control::Kill);
+    }
+
+    /// The visible screen, for the canvas.
+    pub fn snapshot(&self, out: &mut Vec<Vec<CellData>>) {
+        self.terminal.snapshot(out);
+    }
+}
+
+/// Owns the pty for its whole life. Reads and writes are both here so no lock is
+/// needed and a blocked read can never starve a keystroke.
+fn io_loop(
+    mut shell: Box<dyn Pty>,
+    control: Receiver<Control>,
+    replies: Receiver<Vec<u8>>,
+    output: Sender<Vec<u8>>,
+    alive: Sender<()>,
+) {
+    let mut buffer = vec![0u8; 8192];
+    loop {
+        while let Ok(message) = control.try_recv() {
+            match message {
+                Control::Write(bytes) => {
+                    let _ = shell.write(&bytes);
+                }
+                Control::Resize(cols, rows) => {
+                    let _ = shell.resize(cols, rows);
+                }
+                Control::Kill => {
+                    shell.kill();
+                    let _ = alive.send(());
+                    return;
+                }
+            }
+        }
+        while let Ok(reply) = replies.try_recv() {
+            let _ = shell.write(&reply);
+        }
+        match shell.read(&mut buffer, Duration::from_millis(4)) {
+            Ok(n) if n > 0 => {
+                if output.send(buffer[..n].to_vec()).is_err() {
+                    return;
+                }
+            }
+            Ok(_) => {}
+            Err(_) => {
+                let _ = alive.send(());
+                return;
+            }
+        }
+        if !shell.alive() {
+            let _ = alive.send(());
+            return;
+        }
+    }
+}
