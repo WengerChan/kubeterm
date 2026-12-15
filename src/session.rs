@@ -80,7 +80,7 @@ impl Session {
         Self::spawn(
             Identity::local(),
             &busybox,
-            &["sh"],
+            &["sh", "-i"],
             config::session_env(None),
             home.as_deref(),
             cols,
@@ -113,7 +113,7 @@ impl Session {
         Self::spawn(
             identity,
             &busybox,
-            &["sh"],
+            &["sh", "-i"],
             env,
             home.as_deref(),
             cols,
