@@ -21,7 +21,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 | 选中 / 复制粘贴 / 滚动条 | ✅ 已实现并在 Server 2016 RDP 实测（`4c03d50` + `ba26389`）：鼠标拖动选择（选区反色高亮，锚定网格行，反向拖动同样支持）；双击选词（`SelectionType::Semantic`）、三击选行（`SelectionType::Lines`，含换行续行）——点击间隔 ≤500ms 且位置差 ≤4px 视为连击；`Ctrl+Shift+C` 复制选区到 Windows 剪贴板，`Ctrl+Shift+V` 粘贴（终端开启 bracketed paste 时自动包 `ESC[200~…ESC[201~`，否则换行转 `\r`）；每个 pane 右侧有滚动条（只在有回滚历史时出现），可点击/拖动，鼠标滚轮照常滚动焦点 pane |
 | 日志面板 pod 选择器 | ✅ 已实现（`e7eb095`，已实测）：对话框可选择连接、namespace、点「加载 pods」在后台线程跑 `kubectl get pods -o json`，pod 列表带 phase、容器列表、可过滤、可打开；多容器 pod 可选 container；日志跟随脚本改用连接选定的 `$K` 并加 `--timestamps`（已修掉原来写了 `$K` 却调用 PATH 里 `kubectl` 的问题）。demo 集群是假地址，只能测错误态；JSON 解析有单测 |
 | 会话状态栏 + tab 颜色条 + kubectl 版本 | ✅ 已实现（`e7eb095`，已实测）：每个 pane 顶部 18px 状态栏显示 `连接 · ctx=… · ns=… · kubectl x.y.z`；状态栏点击只聚焦不选区；tab 标题 = 连接名 · namespace；`connection.toml` 的 `color` 支持 `#rgb/#rrggbb` 和基本颜色名；kubectl 版本用 `kubectl version --client -o json` 检测并缓存；有效 context/namespace 会从 kubeconfig 解析 |
-| 内嵌 CJK 等宽字体 | ✅ 已实现（`e7eb095`，已实测）：`assets/NotoSansMonoCJKsc-Regular.otf`（SIL OFL 1.1，约 16MB）作为终端主字体，Latin/CJK 宽度严格 2:1（单测校验）；`config.toml` 的 `font = "路径"` 可替换；egui 中文回退也用它；字体只解析一次、pane 共享 `Arc<Font>` |
+| 内嵌 CJK 等宽字体 | ✅ 已实现（`e7eb095`，已实测）：`assets/NotoSansMonoCJKsc-Regular.otf`（SIL OFL 1.1，GB2312 子集约 1.8MB / 7,875 glyph；完整字库可从旧 commit 找回或用 `font=` 指定）作为终端主字体，Latin/CJK 宽度严格 2:1（单测校验）；`config.toml` 的 `font = "路径"` 可替换；egui 中文回退也用它；字体只解析一次、pane 共享 `Arc<Font>` |
 | 布局持久化（D13） | ✅ 已实现（`e7eb095`，已实测）：`.kubeterm/layout.toml` 保存多窗口 / 多 tab / 连接 slug / 分屏树与比例 / active tab / 焦点 pane / 窗口内尺寸；启动时重建新 shell 会话并恢复分屏；布局变更后在 `about_to_wait` 落盘（临时文件 + rename），关闭最后一个窗口时保存当前快照 |
 | 单实例（D7） | ✅ 已实现（`e7eb095`，已实测）：每用户命名管道 `\\.\pipe\kubeterm-<user>`；首次启动创建监听线程并通过 EventLoopProxy 投递消息，再次启动写 `activate` 或 `--open <slug>` 后退出；已有实例聚焦最后一个窗口或打开对应连接 |
 | kubectl 版本管理（D10） | ✅ 已实现（`e7eb095`，已实测）：设置对话框列出已安装版本、设为默认、在后台线程按 `kubectl_mirror` 下载指定版本（PowerShell + TLS 1.2 到 `bin/kubectl/<version>/kubectl.exe`），并可在 UI 编辑 `config.toml` 的 `font` 与 `kubectl_mirror`；导入 kubeconfig 对话框可选 kubectl 版本与标签颜色（写入 connection.toml） |
@@ -69,7 +69,10 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
   - resize 合并：`seq 1 40` 后连续 40 次 `SetWindowPos` 逐渐缩窄窗口（20ms 一次），最终只显示一份 1..40（顶部滚出 1..6），没有重复行。截图：`2026-12-15-resize-after.png`。
   - 本轮现场修复的 bug：① winpty spawn 的参数未按 Windows 命令行规则加引号，`sh -c <脚本>` 的脚本被拆成多个 argv，日志 pane 打开后 shell 直接退出（空白）；加 `quote_arg()` 后恢复正常。② 设置对话框没有关闭按钮。③ egui 文本框获得焦点时按键仍同时发给终端（输入 kubectl 版本会漏到 shell）；在 `WindowState::key` 开头判断 `egui_ctx.egui_wants_keyboard_input()` 后修复，输入 `ZZZ` 只出现在字段里，关闭后终端 `echo GATE_OK` 正常。
   - kubectl 下载（已解决）：最初 `Invoke-WebRequest -OutFile` 下 `kubectl.exe.tmp` 长时间 0 字节，根因是 PowerShell 进度 UI（`$ProgressPreference`）；在下载脚本里加 `$ProgressPreference='SilentlyContinue'` 后，手工从本地 HTTP 镜像拉 57,889,280 字节 472ms 完成。随后用用户提供的 `C:\Users\Administrator\Downloads\kubectl-1.31.6.exe` 搭 `http://127.0.0.1:18080` 本地 mirror，在设置里保存 mirror URL + 下载 `1.31.6`，成功生成 `bin/kubectl/1.31.6/kubectl.exe`（SHA256 = 24DFD3…397DDC，与原文件一致），列表出现 `1.31.6 设为默认`；设为默认写 `default_kubectl = "1.31.6"`，重启后状态栏显示 `kubectl 1.31.6`。测试后已恢复默认 `v1.37.4` 并移除 mirror。截图：`docs/screenshots/2026-12-15-kubectl-1.31.6-installed.png`、`2026-12-15-kubectl-1.31.6-default.png`、`2026-12-15-kubectl-1.31.6-status.png`。
-  - 已知小问题：新 shell 的首条提示符要等第一次键盘输入后才绘出（此时终端模型确实已有 `~ #`）；不影响输入。窗口 WorkingSet 约 420MB，切换为 1.31.6 后冷启动实测 8 秒仍未首帧（约 10–13 秒才就绪），后续需排查字体解析/egui 初始化并做字体子集化。
+- **第一次提示符 + 启动性能（2026-12-15 14:58–15:35，最终构建 `83c5771` / `fd4c8ff`）**：
+  - 首条提示符不显示的根因：`Canvas::draw_screen` 的“向上滚一行”优化 `scrolled_by_one` 在 previous screen 全空白时所有空行也恒成立。新 tab 第一帧是空白，prompt 数据到达后重绘被误判为滚动一行，prompt 被滚出 canvas。修复：只有 previous 第一行含非空白字符才启用该优化（`c7a42cf`）；新增 `blank_previous_screen_does_not_scroll_the_first_prompt_away` 回归测试（现在 55 个测试）。实测连续 `Ctrl+Shift+T` 建 3 个新 tab、切回旧 tab、`Ctrl+Shift+D` 新分屏 pane 都立即显示 `~ #`，不需要先输入。截图：`docs/screenshots/2026-12-15-prompt-fix-new-tab.png`、`2026-12-15-prompt-fix-split.png`。
+  - 启动 trace（临时插桩已删）：替换 exe 后第一次启动 `launch→main` 4.6s（随后同一 exe 二次启动仅 0.1s，疑为 Windows 对新复制的 38MB exe 的一次性扫描/加载），旧字库 `main→font parsed` 1.26s；换成子集后 0.164s，热启动 `launch→prompt` 0.76s。换 exe 后首次启动的 main 前导也从 4.6s 降到 2.5s。
+  - 字体子集化：`assets/NotoSansMonoCJKsc-Regular.otf` 从 16MB / 65,535 glyph 缩为 1.8MB / 7,875 glyph（GB2312 + ASCII/Latin-1 + 常用标点/箭头/框线/全角）。exe 38MB→10MB；WorkingSet 420MB→76MB。GB2312 之外的生僻字缺字，可用 `config.toml` 的 `font=` 指向完整 Noto 或其它字体；`cat cjk.txt` 的 `中文测试ABC` 显示正常。
 
 ## 已修过的坑（避免重踩）
 
@@ -86,7 +89,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 - 分屏拖分隔线时窗口/终端尺寸在每一帧都变化，`Session::resize` 会反复调用 winpty `set_size`；winpty 重排重绘会把旧输出重复吐进终端模型（实测看到重复行），这是已知的 winpty resize 重绘问题，和窗口 resize 同源。已在 `session::io_loop` 合并 `Control::Resize` 并限制 ≤25 次/秒（`last_resize` 40ms），窗口连续缩窄实测已无重复行（`2026-12-15-resize-after.png`）；真实集群仍待复测。
 - 日志 pod 列表在后台线程跑，`WindowState::pump` 轮询 mpsc 并在结果到达时返回 true 触发重绘；下载 kubectl 同样用后台线程 + 上传 channel，避免阻塞 UI。
 - 布局恢复：`SavedSource` 只存连接 slug，`SavedNode` 只有 leaf/split(ratio)；启动时按 slug 找 `config::Connection`，每个 leaf 新起 session。保存用 `layout.toml.tmp` + rename，避免半截文件。
-- 内嵌字体：`include_bytes!("../assets/NotoSansMonoCJKsc-Regular.otf")`（SIL OFL 1.1）；`Canvas::parse_font` 在 App 启动时解析一次，pane 用 `Arc<Font>` 共享，避免每个 pane 重解析 16MB OTF。
+- 内嵌字体：`include_bytes!("../assets/NotoSansMonoCJKsc-Regular.otf")`（SIL OFL 1.1）；`Canvas::parse_font` 在 App 启动时解析一次，pane 用 `Arc<Font>` 共享。字体已子集到 GB2312（1.8MB）；如缺生僻字可从 commit `c7a42cf` 取回 16MB 完整版并用 `font=` 指定。
 - 单实例命名管道：Windows 上 `ConnectNamedPipe` 在客户端抢在调用前连上会返回 0 且 `GetLastError()==183 (ERROR_PIPE_CONNECTED)`，要当作已连接处理；`App` 用 `EventLoop<InstanceMessage>::with_user_event()` 接收代理消息。
 - 终端按键编码现在是纯函数 `encode_key(&Key, ctrl, shift, alt)`（xterm 序列：F1-F4 `ESC O P..S`、F5-F12 `ESC[15~..24~`、修饰键用 `1;m` 参数、Alt 前缀 `ESC`），单测覆盖。
 - `scroll_at_pointer`（滚轮按指针所在 pane）与 `scroll_focused_pane`（Shift+PageUp/Down）是两条路径，别混用。
@@ -147,8 +150,8 @@ kubeconfig.yaml   集群 kubeconfig
 
 1. 真实集群上的 `kubectl exec -it` / vim 交互、resize 重绘（本轮连续窗口缩窄后 `seq 1 40` 已无重复行，但真实集群仍要复测）
 2. 不同 DPI（≠100%）缩放下的跨窗口拖拽实测（目前只在 100% 缩放的 1440×900 RDP 里验证）
-3. 新 shell 第一条提示符要等第一次键盘输入才显示；WorkingSet 约 420MB、冷启动 8–13 秒，可做字体子集化/内存优化
-4. `config::install_kubectl` 只验证了本地 HTTP mirror；公网 `dl.k8s.io` 端点尚未复测（现在加上了 `ProgressPreference`，应可重测）
+3. 终端中文剪贴板粘贴在 chcp 65001 下会显示 `????`（UTF-8 文件 `cat` 输出正常）；Winpty input 编码待查
+4. 公网 `dl.k8s.io` 下载按用户要求不测（本地 HTTP mirror 已验证完整流程）
 5. 自动更新、签名、安装包（v1 暂不做）
 
 ## 不在本仓库里 / 需要留意
