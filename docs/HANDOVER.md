@@ -26,7 +26,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 | 单实例（D7） | ✅ 已实现（`e7eb095`，已实测）：每用户命名管道 `\\.\pipe\kubeterm-<user>`；首次启动创建监听线程并通过 EventLoopProxy 投递消息，再次启动写 `activate` 或 `--open <slug>` 后退出；已有实例聚焦最后一个窗口或打开对应连接 |
 | kubectl 版本管理（D10） | ✅ 已实现（`e7eb095`，已实测）：设置对话框列出已安装版本、设为默认、在后台线程按 `kubectl_mirror` 下载指定版本（PowerShell + TLS 1.2 到 `bin/kubectl/<version>/kubectl.exe`），并可在 UI 编辑 `config.toml` 的 `font` 与 `kubectl_mirror`；导入 kubeconfig 对话框可选 kubectl 版本与标签颜色（写入 connection.toml） |
 | 终端按键编码 | ✅ 已实现并补单测：F1–F12、Insert/Delete、Shift+Tab、带 Shift/Ctrl/Alt 修饰的方向键/Home/End/PageUp/PageDown、Alt+字符前缀、Ctrl+Space/Ctrl+Backspace；Shift+PageUp/PageDown 走回滚；滚轮按指针所在 pane 滚动 |
-| 单元测试 | 64 个（config（含 layout 序列化、kubectl URL、有效 context/namespace）、logs（含 pod JSON）、term（含选择/回滚/选词选行）、canvas（含 2:1 CJK 字体）、拖拽命中、分屏布局/滚动条几何、按键编码、状态栏文本、保存分屏树），`cargo test` 不需要 Windows |
+| 单元测试 | 66 个（config（含 layout 序列化、kubectl URL、有效 context/namespace）、logs（含 pod JSON）、term（含选择/回滚/选词选行）、canvas（含 2:1 CJK 字体）、拖拽命中、分屏布局/滚动条几何、按键编码、状态栏文本、保存分屏树），`cargo test` 不需要 Windows |
 | CI | `probe` / `checks` / `product` 三个 job，全绿；`product-bin` 分支发布 `kubeterm.exe` 和 `kubeterm.zip` |
 
 ## 在 Server 2016 上验证过的（2026-12-15）
@@ -34,6 +34,11 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 - `kubeterm.exe --smoke`（WinRM session 0）：winpty + busybox + 终端模型，`uname -a` 输出正确。
 - GUI（RDP session 2）：窗口居中、tab 栏、终端画布、键盘输入（含空格）、中文字体、`+`/`导入`/`日志` 对话框。
 - 集群 tab：`demo · kube-system — kubeterm`；`echo $KUBECONFIG` 指向 `.session-<pid>.yaml`，`cat` 出来 `current-context`、`namespace` 已改，相对证书路径保留。
+- 连按回车提示符异常（构建 `6840dfb`，RDP 自动化）：
+  - 现象：空白 local / demo 连按 5 次回车 → 提示符消失，只剩 3 个白色方块。
+  - 根因：`Canvas::scrolled_by_one` 比较方向写反（用 `screen[i]==previous[i-1]`，而 `scroll_up_one_row` 的 `copy_within(shift..,0)` 是内容上移）。空白 shell 连按回车时 prompt 逐行重复、正好满足这个“下移”比较 → 被当成滚动优化，把 prompt 滚出并只画了空白的最后一行。
+  - 修复：改为真加滚动方向 `screen[i]==previous[i+1]`（最后一行永远重画）。新增回归测试 `repeated_prompt_rows_are_not_mistaken_for_a_scroll`、`a_real_scroll_up_still_matches_a_full_redraw`（临时改回旧方向时前者失败）。
+  - 实测：local、demo 各连按 5 次回车 → 6 行完整 `~ #`，光标在最后一行。截图：`docs/screenshots/2026-12-15-enter-bug.png`（修复前）、`-enter-fixed-local.png`、`-enter-fixed-demo.png`。
 - 状态栏移到底部（构建 `74eb5de`，RDP 自动化）：
   - 每个 pane 的 `连接 · ctx=… · ns=… · kubectl x.y.z` 状态条从 pane 顶部挪到底部（终端从 pane 顶部起、底部留 status_px；点击状态条仍只聚焦不选区）；分屏后每个 pane 各自底部一条（截图 `2026-12-15-status-bottom-demo.png`、`-split.png`）。
   - 顺带发现：窗口按整屏 1440×900 居中时底边在 y≈882，被 40px 任务栏（工作区到 860）盖住，底部状态条正好看不见。新增 `SPI_GETWORKAREA`，新建/恢复的窗口先夹进工作区（只在主显示器上生效），窗口会上移到可见范围。
@@ -109,6 +114,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 - 布局恢复：`SavedSource` 只存连接 slug，`SavedNode` 只有 leaf/split(ratio)；启动时按 slug 找 `config::Connection`，每个 leaf 新起 session。保存用 `layout.toml.tmp` + rename，避免半截文件。
 - 内嵌字体：`include_bytes!("../assets/NotoSansMonoCJKsc-Regular.otf")`（SIL OFL 1.1）；`Canvas::parse_font` 在 App 启动时解析一次，pane 用 `Arc<Font>` 共享。字体已子集到 GB2312（1.8MB）；如缺生僻字可从 commit `c7a42cf` 取回 16MB 完整版并用 `font=` 指定。
 - 单实例命名管道：Windows 上 `ConnectNamedPipe` 在客户端抢在调用前连上会返回 0 且 `GetLastError()==183 (ERROR_PIPE_CONNECTED)`，要当作已连接处理；`App` 用 `EventLoop<InstanceMessage>::with_user_event()` 接收代理消息。
+- 画布滚动优化 `Canvas::scrolled_by_one` 的比较方向必须与 `scroll_up_one_row` 的像素移动方向一致（新 `screen[i]` 对旧 `previous[i+1]`，最后一行重画）。旧代码比 `previous[i-1]`（下移），空白 shell 连按回车时逐行重复的 `~ #` 恰好满足 → 提示符被误滚走（只剩光标白块），`6840dfb` 修掉并补了回归测试。
 - 终端按键编码现在是纯函数 `encode_key(&Key, ctrl, shift, alt)`（xterm 序列：F1-F4 `ESC O P..S`、F5-F12 `ESC[15~..24~`、修饰键用 `1;m` 参数、Alt 前缀 `ESC`），单测覆盖。
 - `scroll_at_pointer`（滚轮按指针所在 pane）与 `scroll_focused_pane`（Shift+PageUp/Down）是两条路径，别混用。
 - 画布/软缓冲按 BGRA 字节序解释，直接往 `[u8; 4]` 写 `[r,g,b,a]` 会红蓝交换（分屏焦点边框写了 `[64,118,190]`，实际显示橙色）。改颜色时按 BGRA 写。
