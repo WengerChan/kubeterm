@@ -47,6 +47,7 @@ struct Running {
     modifiers: ModifiersState,
     import: Option<ImportDialog>,
     logs: Option<LogDialog>,
+    new_tab: bool,
 }
 
 struct LogDialog {
@@ -157,10 +158,13 @@ impl Running {
 
     fn paint(&mut self) {
         self.ensure_canvas();
-        // Pull pty output for the active tab; it feeds the terminal model.
+        // Every session drains its pty, not only the visible one: a log pane in the
+        // background must keep reading or its child blocks on a full pipe. Only the
+        // active tab schedules a repaint.
         let mut dirty = false;
-        if let Some(session) = self.sessions.get_mut(self.active) {
-            if session.pump() {
+        for (index, session) in self.sessions.iter_mut().enumerate() {
+            let got = session.pump();
+            if got && index == self.active {
                 dirty = true;
             }
         }
@@ -200,6 +204,9 @@ impl Running {
         let mut close_tab: Option<usize> = None;
         let mut open_import = false;
         let mut open_logs = false;
+        let mut open_new_tab = false;
+        let mut new_tab_choice: Option<Option<usize>> = None;
+        let connections = config::load_connections();
         let mut log_dialog = self.logs.take();
         let mut log_submit: Option<(String, String)> = None;
         let mut log_cancel = false;
@@ -219,7 +226,7 @@ impl Running {
                             }
                         }
                         if ui.button("+").clicked() {
-                            add_tab = true;
+                            open_new_tab = true;
                         }
                         if ui.button("x").clicked() {
                             close_tab = Some(active);
@@ -232,6 +239,29 @@ impl Running {
                         }
                     });
                 });
+            if self.new_tab {
+                egui::Window::new("新建标签")
+                    .collapsible(false)
+                    .show(ui.ctx(), |ui| {
+                        if ui.button("本地终端").clicked() {
+                            new_tab_choice = Some(None);
+                        }
+                        for (index, connection) in connections.iter().enumerate() {
+                            let label = match connection.file.namespace.as_deref() {
+                                Some(namespace) => {
+                                    format!("{} · {namespace}", connection.file.name)
+                                }
+                                None => connection.file.name.clone(),
+                            };
+                            if ui.button(label).clicked() {
+                                new_tab_choice = Some(Some(index));
+                            }
+                        }
+                        if connections.is_empty() {
+                            ui.label("还没有连接，先用「导入」加入一个 kubeconfig");
+                        }
+                    });
+            }
             if let Some(dialog) = log_dialog.as_mut() {
                 egui::Window::new("日志面板")
                     .collapsible(false)
@@ -337,6 +367,16 @@ impl Running {
             self.logs = Some(LogDialog::new());
         } else {
             self.logs = log_dialog;
+        }
+        if open_new_tab {
+            self.new_tab = true;
+        }
+        if let Some(choice) = new_tab_choice {
+            self.new_tab = false;
+            match choice {
+                Some(index) => self.open_tab(Open::Connection(index)),
+                None => self.open_tab(Open::Local),
+            }
         }
         if log_cancel {
             self.logs = None;
@@ -620,6 +660,7 @@ impl ApplicationHandler for App {
             modifiers: ModifiersState::empty(),
             import: None,
             logs: None,
+            new_tab: false,
         };
         // A configured connection opens first if there is one.
         if let Some(first) = config::load_connections().first() {

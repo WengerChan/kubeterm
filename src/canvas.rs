@@ -274,3 +274,40 @@ fn indexed(index: u8) -> [u8; 3] {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn basic_colours_are_the_usual_ansi_ones() {
+        assert_eq!(
+            color_to_rgb(Color::Named(NamedColor::Red), FG),
+            [240, 110, 110]
+        );
+        assert_eq!(
+            color_to_rgb(Color::Named(NamedColor::Background), FG),
+            [12, 12, 14]
+        );
+    }
+
+    #[test]
+    fn indexed_cube_and_greyscale_match_the_xterm_palette() {
+        // 16 + 36*1 + 6*2 + 3 = 16 + 51 = 67 -> r=1 (95), g=2 (135), b=3 (175)
+        assert_eq!(indexed(67), [95, 135, 175]);
+        // 232 is the darkest grey (8), 255 the lightest (238).
+        assert_eq!(indexed(232), [8, 8, 8]);
+        assert_eq!(indexed(255), [238, 238, 238]);
+    }
+
+    #[test]
+    fn true_colour_passes_through() {
+        assert_eq!(
+            color_to_rgb(
+                Color::Spec(alacritty_terminal::vte::ansi::Rgb { r: 1, g: 2, b: 3 }),
+                FG
+            ),
+            [1, 2, 3]
+        );
+    }
+}
