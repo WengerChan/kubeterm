@@ -563,6 +563,9 @@ impl Running {
         let bytes: Option<Vec<u8>> = match &event.logical_key {
             Key::Named(NamedKey::Enter) => Some(b"\r".to_vec()),
             Key::Named(NamedKey::Backspace) => Some(vec![0x7f]),
+            // Space arrives as a named key, not a character: without this the
+            // terminal dropped every space the user typed.
+            Key::Named(NamedKey::Space) => Some(b" ".to_vec()),
             Key::Named(NamedKey::Tab) => Some(b"\t".to_vec()),
             Key::Named(NamedKey::Escape) => Some(vec![0x1b]),
             Key::Named(NamedKey::ArrowUp) => Some(b"\x1b[A".to_vec()),
