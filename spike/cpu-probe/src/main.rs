@@ -17,13 +17,14 @@ use std::time::{Duration, Instant};
 
 use egui::text::{LayoutJob, TextFormat};
 use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
+
+mod terminal;
+use terminal::Terminal;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
-const COLS: usize = 200;
-const ROWS: usize = 50;
 const FONT_SIZE: f32 = 13.0;
 const PHASE: Duration = Duration::from_secs(5);
 const FLOOD_CAP: Duration = Duration::from_millis(33);
@@ -135,9 +136,11 @@ struct Probe {
     phase_start: Instant,
     started: Instant,
     lines: Vec<String>,
-    galleys: Vec<Option<Arc<egui::Galley>>>,
-    dirty: bool,
-    /// Time spent rebuilding the galleys during the frame being drawn, if any.
+    /// The terminal's own canvas: scrolls by moving pixels, not by repainting cells.
+    terminal: Terminal,
+    rows: usize,
+    cols: usize,
+    /// Time spent on the one row the last frame had to draw, if any.
     pending_layout_ms: f32,
     last_frame: Instant,
     last_cpu: Duration,
@@ -147,14 +150,26 @@ struct Probe {
 }
 
 impl Probe {
-    fn new() -> Probe {
+    fn new(width: usize, height: usize) -> Probe {
+        // The Hack that egui embeds: no font file of our own needed by the probe.
+        let fonts = egui::FontDefinitions::default();
+        let font = fonts
+            .font_data
+            .get("Hack")
+            .expect("egui ships Hack")
+            .font
+            .to_vec();
+        let terminal = Terminal::new(width, height, &font, FONT_SIZE);
+        let rows = terminal.rows;
+        let cols = terminal.cols;
         Probe {
             phase: Phase::Idle,
             phase_start: Instant::now(),
             started: Instant::now(),
-            lines: (0..ROWS).map(|row| synthetic_line(row, 0)).collect(),
-            galleys: vec![None; ROWS],
-            dirty: true,
+            lines: (0..rows).map(|row| synthetic_line(row, 0, cols)).collect(),
+            terminal,
+            rows,
+            cols,
             pending_layout_ms: 0.0,
             last_frame: Instant::now(),
             last_cpu: read_cpu_time(),
@@ -180,8 +195,18 @@ impl Probe {
     fn push_line(&mut self) {
         let seq = self.started.elapsed().as_millis() as u64;
         self.lines.remove(0);
-        self.lines.push(synthetic_line(ROWS, seq));
-        self.dirty = true;
+        let line = synthetic_line(self.rows, seq, self.cols);
+        self.lines.push(line.clone());
+        // Scroll = shift the canvas up one row and rasterise only the new row.
+        let started = Instant::now();
+        self.terminal.scroll_up();
+        let sections = [
+            (0usize, [120u8, 120, 130]),
+            (9, [140, 200, 255]),
+            (14, [210, 210, 210]),
+        ];
+        self.terminal.draw_row(self.rows - 1, &line, &sections);
+        self.pending_layout_ms = started.elapsed().as_secs_f32() * 1000.0;
     }
 
     fn finish_phase(&mut self, next: Phase) {
@@ -200,6 +225,7 @@ impl Probe {
     fn tick(&mut self, now: Instant) {
         let dt = now.duration_since(self.last_frame).as_secs_f32() * 1000.0;
         self.last_frame = now;
+        self.pending_layout_ms = 0.0;
 
         if self.phase != Phase::Done && self.phase_start.elapsed() >= PHASE {
             self.finish_phase(self.phase.next());
@@ -239,91 +265,9 @@ impl Probe {
     }
 
     fn draw(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
         let rect = ui.max_rect();
         ui.painter()
             .rect_filled(rect, 0.0, egui::Color32::from_rgb(12, 12, 14));
-        if self.dirty || self.galleys.iter().any(|galley| galley.is_none()) {
-            self.rebuild_galleys(&ctx);
-            self.dirty = false;
-        }
-        let origin = rect.min;
-        let row_height = FONT_SIZE * 1.45;
-        for (row, galley) in self.galleys.iter().enumerate() {
-            if let Some(galley) = galley {
-                let y = origin.y + row as f32 * row_height;
-                ui.painter().galley(
-                    egui::pos2(origin.x + 6.0, y),
-                    galley.clone(),
-                    egui::Color32::WHITE,
-                );
-            }
-        }
-        let caret_x = origin.x + 6.0 + (COLS as f32 * 7.8);
-        if (self.started.elapsed().as_millis() / 500) % 2 == 0 {
-            let y = origin.y + (ROWS - 1) as f32 * row_height;
-            ui.painter().rect_filled(
-                egui::Rect::from_min_size(egui::pos2(caret_x, y), egui::vec2(7.0, row_height)),
-                0.0,
-                egui::Color32::from_rgb(220, 220, 220),
-            );
-        }
-        let _ = ctx;
-    }
-
-    fn rebuild_galleys(&mut self, ctx: &egui::Context) {
-        self.pending_layout_ms = 0.0;
-        self.galleys.clear();
-        let font = egui::FontId::monospace(FONT_SIZE);
-        let dim = egui::Color32::from_rgb(120, 120, 130);
-        let info = egui::Color32::from_rgb(140, 200, 255);
-        let warn = egui::Color32::from_rgb(240, 200, 120);
-        let error = egui::Color32::from_rgb(240, 130, 130);
-        let text = egui::Color32::from_rgb(210, 210, 210);
-        for line in &self.lines {
-            let layout_started = Instant::now();
-            let mut job = LayoutJob::default();
-            job.wrap.max_width = f32::INFINITY;
-            let split = byte_at_char(line, 9);
-            let level_end = byte_at_char(line, 14);
-            job.append(
-                &line[..split],
-                0.0,
-                TextFormat {
-                    font_id: font.clone(),
-                    color: dim,
-                    ..Default::default()
-                },
-            );
-            let level_color = if level_end > split && line[split..level_end].contains("ERROR") {
-                error
-            } else if level_end > split && line[split..level_end].contains("WARN") {
-                warn
-            } else {
-                info
-            };
-            job.append(
-                &line[split..level_end],
-                0.0,
-                TextFormat {
-                    font_id: font.clone(),
-                    color: level_color,
-                    ..Default::default()
-                },
-            );
-            job.append(
-                &line[level_end..],
-                0.0,
-                TextFormat {
-                    font_id: font.clone(),
-                    color: text,
-                    ..Default::default()
-                },
-            );
-            let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
-            self.pending_layout_ms += layout_started.elapsed().as_secs_f32() * 1000.0;
-            self.galleys.push(Some(galley));
-        }
     }
 
     fn report(&mut self) -> String {
@@ -332,7 +276,8 @@ impl Probe {
         out.push_str("backend   : egui_software_backend 0.0.3 rasteriser + softbuffer (GDI)\n");
         out.push_str("cadence   : deadline honoured; flood uncapped vs capped at 30 fps\n");
         out.push_str(&format!(
-            "grid      : {COLS}x{ROWS} @ {FONT_SIZE}px monospace\n"
+            "grid      : {}x{} @ {FONT_SIZE}px monospace\n",
+            self.cols, self.rows
         ));
         out.push_str(&format!(
             "elapsed   : {:.1}s\n\n",
@@ -411,17 +356,17 @@ fn pct_of(samples: &[f32], p: f32) -> f32 {
     sorted[index]
 }
 
-fn synthetic_line(row: usize, seq: u64) -> String {
+fn synthetic_line(row: usize, seq: u64, cols: usize) -> String {
     let level = match row % 3 {
         0 => "INFO ",
         1 => "WARN ",
         _ => "ERROR",
     };
     let mut line = format!("{seq:08} {level} ");
-    while line.chars().count() < COLS {
+    while line.chars().count() < cols {
         line.push_str("the quick brown fox jumps over the lazy dog 0123456789 ");
     }
-    line.truncate(byte_at_char(&line, COLS));
+    line.truncate(byte_at_char(&line, cols));
     line
 }
 
@@ -485,6 +430,11 @@ impl Running {
             &full_output.textures_delta,
             full_output.pixels_per_point,
         );
+        // The terminal owns its pixels: one blit of the canvas covers the window,
+        // which is all a frame that scrolled has to do.
+        let canvas = self.probe.terminal.pixels();
+        let count = canvas.len().min(bytes.len());
+        bytes[..count].copy_from_slice(&canvas[..count]);
         let _ = buffer.present();
         let raster_ms = raster_started.elapsed().as_secs_f32() * 1000.0;
         self.probe.record_work(layout_ms, ui_ms, raster_ms);
@@ -551,7 +501,8 @@ impl ApplicationHandler for Loop {
             None,
         );
         let render = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
-        let probe = Probe::new();
+        let size = window.inner_size();
+        let probe = Probe::new(size.width as usize, size.height as usize);
         self.running = Some(Running {
             window,
             surface,
