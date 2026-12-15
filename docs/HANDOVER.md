@@ -72,6 +72,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 - **第一次提示符 + 启动性能（2026-12-15 14:58–15:35，最终构建 `83c5771` / `fd4c8ff`）**：
   - 首条提示符不显示的根因：`Canvas::draw_screen` 的“向上滚一行”优化 `scrolled_by_one` 在 previous screen 全空白时所有空行也恒成立。新 tab 第一帧是空白，prompt 数据到达后重绘被误判为滚动一行，prompt 被滚出 canvas。修复：只有 previous 第一行含非空白字符才启用该优化（`c7a42cf`）；新增 `blank_previous_screen_does_not_scroll_the_first_prompt_away` 回归测试（现在 55 个测试）。实测连续 `Ctrl+Shift+T` 建 3 个新 tab、切回旧 tab、`Ctrl+Shift+D` 新分屏 pane 都立即显示 `~ #`，不需要先输入。截图：`docs/screenshots/2026-12-15-prompt-fix-new-tab.png`、`2026-12-15-prompt-fix-split.png`。
   - 启动 trace（临时插桩已删）：替换 exe 后第一次启动 `launch→main` 4.6s（随后同一 exe 二次启动仅 0.1s，疑为 Windows 对新复制的 38MB exe 的一次性扫描/加载），旧字库 `main→font parsed` 1.26s；换成子集后 0.164s，热启动 `launch→prompt` 0.76s。换 exe 后首次启动的 main 前导也从 4.6s 降到 2.5s。
+  - 空闲重绘：egui 的 repaint_delay 之前被 `min(200ms)` 截断，空闲时窗口每秒重绘 5 次（20s 静置 CPU 时间 0.281s）；改为上限 1s 后同场景 0.078s（约 -72%），16ms pty pump 保持不变。提交 `7a2d20e`，构建 `7f2a0e0`。
   - 字体子集化：`assets/NotoSansMonoCJKsc-Regular.otf` 从 16MB / 65,535 glyph 缩为 1.8MB / 7,875 glyph（GB2312 + ASCII/Latin-1 + 常用标点/箭头/框线/全角）。exe 38MB→10MB；WorkingSet 420MB→76MB。GB2312 之外的生僻字缺字，可用 `config.toml` 的 `font=` 指向完整 Noto 或其它字体；`cat cjk.txt` 的 `中文测试ABC` 显示正常。
 
 ## 已修过的坑（避免重踩）
