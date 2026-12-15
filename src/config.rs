@@ -139,6 +139,10 @@ pub struct ConfigFile {
     /// mirror can be configured (design D10).
     #[serde(default)]
     pub kubectl_mirror: Option<String>,
+    /// Terminal colour scheme id (see `schemes.rs`; `one-dark`, `tokyo-night`, ...).
+    /// The application chrome is derived from the scheme, motty style.
+    #[serde(default)]
+    pub theme: Option<String>,
 }
 
 pub fn load_config() -> ConfigFile {

@@ -238,13 +238,28 @@ impl Pane {
         }
     }
 
-    fn ensure_canvas(&mut self, font: &Arc<Font>, px: f32) {
+    fn ensure_canvas(&mut self, font: &Arc<Font>, px: f32, palette: &crate::theme::TermPalette) {
         let width = self.rect.width.max(1) as usize;
         let height = self.rect.height.max(1) as usize;
         match self.canvas.as_mut() {
-            Some(canvas) => canvas.resize(width, height),
+            Some(canvas) => {
+                if canvas.palette != *palette {
+                    canvas.palette = palette.clone();
+                    // The next redraw must be a full one, not a one-row scroll.
+                    self.previous_screen = None;
+                    self.dirty = true;
+                }
+                canvas.resize(width, height);
+            }
             None => {
-                self.canvas = Some(Canvas::new_with_font(width, height, font.clone(), None, px))
+                self.canvas = Some(Canvas::new_with_font(
+                    width,
+                    height,
+                    font.clone(),
+                    None,
+                    px,
+                    palette.clone(),
+                ))
             }
         }
         if let Some(canvas) = self.canvas.as_ref() {
@@ -485,6 +500,7 @@ impl ImportDialog {
 }
 
 struct SettingsDialog {
+    theme: String,
     version: String,
     font: String,
     mirror: String,
@@ -498,6 +514,10 @@ impl SettingsDialog {
     fn new() -> SettingsDialog {
         let config = config::load_config();
         SettingsDialog {
+            theme: config
+                .theme
+                .clone()
+                .unwrap_or_else(|| crate::schemes::DEFAULT_ID.to_string()),
             version: String::new(),
             font: config.font.unwrap_or_default(),
             mirror: config.kubectl_mirror.unwrap_or_default(),
@@ -582,6 +602,8 @@ pub(crate) struct WindowState {
     /// Last left click: time, local point and click count (1/2/3) for word/line
     /// selection.
     last_click: Option<(Instant, Point, u8)>,
+    /// The chrome + terminal palette derived from the selected colour scheme.
+    theme: crate::theme::Theme,
 }
 
 impl WindowState {
@@ -608,7 +630,8 @@ impl WindowState {
             }
         }
         egui_ctx.set_fonts(fonts);
-        crate::theme::install(&egui_ctx);
+        let theme = crate::theme::Theme::from_scheme(&crate::schemes::active());
+        crate::theme::install(&egui_ctx, &theme);
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
             egui::ViewportId::ROOT,
@@ -641,6 +664,7 @@ impl WindowState {
             cursor: None,
             drag: None,
             last_click: None,
+            theme,
         };
         state.update_layout();
         Ok(state)
@@ -728,6 +752,7 @@ impl WindowState {
         let gap = self.splitter_px();
         let status_px = self.status_px();
         let font = self.font.clone();
+        let term_palette = self.theme.term.clone();
         let cell_w = self.cell_w.max(1);
         let cell_h = self.cell_h.max(1);
         let active = self.active;
@@ -755,7 +780,7 @@ impl WindowState {
                     pane.dirty = true;
                 }
                 if tab_index == active {
-                    pane.ensure_canvas(&font, FONT_SIZE);
+                    pane.ensure_canvas(&font, FONT_SIZE, &term_palette);
                 } else {
                     let cols = (terminal.width.max(0) as usize / cell_w).max(1);
                     let rows = (terminal.height.max(0) as usize / cell_h).max(1);
@@ -1489,11 +1514,12 @@ impl WindowState {
         let mut settings_dialog = self.settings.take();
         let mut import_submit: Option<(String, String, String, String, String, String)> = None;
         let mut import_cancel = false;
+        let theme = self.theme.clone();
         let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
             egui::Area::new(egui::Id::new("tab-bar"))
                 .fixed_pos(egui::pos2(0.0, 0.0))
                 .show(ui.ctx(), |ui| {
-                    let actions = paint_tab_bar(ui, &titles, active);
+                    let actions = paint_tab_bar(ui, &titles, active, &theme);
                     switched = actions.switched;
                     drag_start = actions.drag_start;
                     close_tab = actions.close_tab;
@@ -1512,7 +1538,7 @@ impl WindowState {
                             egui::Label::new(
                                 egui::RichText::new(text.as_str())
                                     .size(11.0)
-                                    .color(crate::theme::MUTED),
+                                    .color(theme.muted),
                             )
                             .truncate(),
                         );
@@ -1653,7 +1679,7 @@ impl WindowState {
                             ui.label(format!("container：{container}"));
                         }
                         if let Some(error) = &dialog.error {
-                            ui.colored_label(crate::theme::DANGER, error);
+                            ui.colored_label(theme.danger, error);
                         }
                         ui.horizontal(|ui| {
                             let can_open = !dialog.pod.trim().is_empty() && !dialog.loading;
@@ -1692,7 +1718,7 @@ impl WindowState {
                         ui.label("标签颜色（如 #ff8800 或 red，留空 = 无）");
                         ui.text_edit_singleline(&mut dialog.color);
                         if let Some(error) = &dialog.error {
-                            ui.colored_label(crate::theme::DANGER, error);
+                            ui.colored_label(theme.danger, error);
                         }
                         ui.horizontal(|ui| {
                             if ui.button("导入并打开").clicked() {
@@ -1717,7 +1743,31 @@ impl WindowState {
                     .default_width(430.0)
                     .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                     .show(ui.ctx(), |ui| {
-                        use crate::theme;
+                        ui.label(egui::RichText::new("配色").strong());
+                        let schemes = crate::schemes::all();
+                        let current_name = schemes
+                            .iter()
+                            .find(|scheme| scheme.id == dialog.theme)
+                            .map(|scheme| scheme.name.clone())
+                            .unwrap_or_else(|| dialog.theme.clone());
+                        egui::ComboBox::from_id_salt("theme-picker")
+                            .selected_text(current_name)
+                            .width(240.0)
+                            .show_ui(ui, |ui| {
+                                for scheme in &schemes {
+                                    ui.selectable_value(
+                                        &mut dialog.theme,
+                                        scheme.id.clone(),
+                                        scheme.name.as_str(),
+                                    );
+                                }
+                            });
+                        ui.label(
+                            egui::RichText::new("界面颜色随终端配色派生；保存后重启生效")
+                                .small()
+                                .color(theme.muted),
+                        );
+                        ui.add_space(10.0);
 
                         ui.label(egui::RichText::new("kubectl").strong());
                         ui.add_space(2.0);
@@ -1726,17 +1776,17 @@ impl WindowState {
                             .clone()
                             .unwrap_or_else(|| "自动（最新已安装）".into());
                         ui.label(
-                            egui::RichText::new(format!("默认版本：{current}")).color(theme::MUTED),
+                            egui::RichText::new(format!("默认版本：{current}")).color(theme.muted),
                         );
                         let installed = config::kubectl_versions();
                         if installed.is_empty() {
-                            ui.label(egui::RichText::new("还没有安装 kubectl").color(theme::MUTED));
+                            ui.label(egui::RichText::new("还没有安装 kubectl").color(theme.muted));
                         }
                         for version in &installed {
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(version).monospace());
                                 if configured_default.as_deref() == Some(version.as_str()) {
-                                    ui.label(egui::RichText::new("默认").color(theme::MUTED));
+                                    ui.label(egui::RichText::new("默认").color(theme.muted));
                                 } else if ui.button("设为默认").clicked() {
                                     settings_set_default = Some(version.clone());
                                 }
@@ -1765,10 +1815,10 @@ impl WindowState {
                             }
                         });
                         if let Some(message) = &dialog.message {
-                            ui.colored_label(theme::SUCCESS, message);
+                            ui.colored_label(theme.success, message);
                         }
                         if let Some(error) = &dialog.error {
-                            ui.colored_label(theme::DANGER, error);
+                            ui.colored_label(theme.danger, error);
                         }
 
                         ui.add_space(10.0);
@@ -1784,7 +1834,7 @@ impl WindowState {
                         ui.label(
                             egui::RichText::new("自定义字体文件路径；保存后重启生效")
                                 .small()
-                                .color(theme::MUTED),
+                                .color(theme.muted),
                         );
                         ui.add_space(8.0);
                         ui.label(egui::RichText::new("kubectl 下载镜像").strong());
@@ -1830,7 +1880,8 @@ impl WindowState {
         // renderer only blends non-transparent shapes, so nothing else clears the tab
         // bar. Without this, removed tabs and the drag ghost stay painted there.
         let clear = bar_px.min(h) * w;
-        bytes[..clear].fill([15, 19, 27, 255]);
+        let rgba = |c: egui::Color32| [c.r(), c.g(), c.b(), 255];
+        bytes[..clear].fill(rgba(theme.bar_bg));
 
         // Terminal panes first, then dividers, scrollbars and the focus outline, then
         // egui on top.
@@ -1874,14 +1925,14 @@ impl WindowState {
             focused_rect = info.pane(tab.focused_pane);
         }
         for rect in status_rects {
-            fill_rect(bytes, w, h, rect, [17, 22, 31, 255]);
+            fill_rect(bytes, w, h, rect, rgba(theme.status_bg));
         }
         for rect in divider_rects {
-            fill_rect(bytes, w, h, rect, [28, 35, 49, 255]);
+            fill_rect(bytes, w, h, rect, rgba(theme.divider));
         }
         for (track, thumb) in scrollbar_rects {
-            fill_rect(bytes, w, h, track, [18, 24, 34, 255]);
-            fill_rect(bytes, w, h, thumb, [76, 90, 113, 255]);
+            fill_rect(bytes, w, h, track, rgba(theme.scrollbar_track));
+            fill_rect(bytes, w, h, thumb, rgba(theme.scrollbar_thumb));
         }
         if let Some(rect) = focused_rect {
             if self
@@ -1890,7 +1941,7 @@ impl WindowState {
                 .map(|tab| tab.panes.len() > 1)
                 .unwrap_or(false)
             {
-                draw_border(bytes, w, h, rect, 2, [99, 148, 240, 255]);
+                draw_border(bytes, w, h, rect, 2, rgba(theme.accent));
             }
         }
         let mut buffer_ref = BufferMutRef::new(bytes, w, h);
@@ -1990,9 +2041,10 @@ impl WindowState {
                     (!dialog.font.trim().is_empty()).then(|| dialog.font.trim().to_string());
                 file.kubectl_mirror =
                     (!dialog.mirror.trim().is_empty()).then(|| dialog.mirror.trim().to_string());
+                file.theme = Some(dialog.theme.clone());
                 match config::save_config(&file) {
                     Ok(()) => {
-                        dialog.message = Some("配置已保存（字体改动重启后生效）".into());
+                        dialog.message = Some("配置已保存（字体、配色改动重启后生效）".into());
                         dialog.error = None;
                     }
                     Err(error) => {
@@ -2551,27 +2603,26 @@ struct TabBarActions {
     open_settings: bool,
 }
 
-/// The tab strip: one row of custom-painted tabs (connection colour dot, title,
-/// close on hover/active), a "+" button and the three small action buttons on the
-/// right. Custom painting rather than egui buttons: the default button chrome is a
-/// row of grey rectangles and does not read as a Chrome-style tab strip.
+/// The tab strip: motty-style pills (tab / tabHover / tabActive derived from the
+/// scheme), one per tab, with the connection's colour dot and a close button on the
+/// active tab and on hover; a "+" plus and three quiet action buttons on the right.
 fn paint_tab_bar(
     ui: &mut egui::Ui,
     titles: &[(u64, String, Option<egui::Color32>)],
     active: usize,
+    theme: &crate::theme::Theme,
 ) -> TabBarActions {
-    use crate::theme;
     use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Vec2};
 
     let mut actions = TabBarActions::default();
     let width = ui.ctx().content_rect().width().max(1.0);
     let (bar, _) = ui.allocate_exact_size(Vec2::new(width, BAR_HEIGHT), Sense::hover());
     let painter = ui.painter().clone();
-    painter.rect_filled(bar, 0.0, theme::BAR_BG);
+    painter.rect_filled(bar, 0.0, theme.bar_bg);
     painter.hline(
         bar.x_range(),
         bar.bottom() - 0.5,
-        egui::Stroke::new(1.0_f32, theme::BORDER),
+        egui::Stroke::new(1.0_f32, theme.divider),
     );
 
     // The action buttons sit on the right, laid out from the edge inwards.
@@ -2581,7 +2632,7 @@ fn paint_tab_bar(
         let galley = painter.layout_no_wrap(
             (*label).to_string(),
             FontId::proportional(12.5),
-            theme::MUTED,
+            theme.muted,
         );
         let button_w = galley.size().x + 18.0;
         let rect = Rect::from_min_size(
@@ -2591,7 +2642,7 @@ fn paint_tab_bar(
         right -= button_w + 2.0;
         let response = ui.interact(rect, egui::Id::new(("tab-action", *kind)), Sense::click());
         if response.hovered() {
-            painter.rect_filled(rect, CornerRadius::same(6), theme::SURFACE_HOVER);
+            painter.rect_filled(rect, CornerRadius::same(6), theme.surface_hover);
         }
         painter.text(
             rect.center(),
@@ -2599,9 +2650,9 @@ fn paint_tab_bar(
             *label,
             FontId::proportional(12.5),
             if response.hovered() {
-                theme::TEXT
+                theme.text
             } else {
-                theme::MUTED
+                theme.muted
             },
         );
         if response.clicked() {
@@ -2614,16 +2665,11 @@ fn paint_tab_bar(
     }
     let controls_left = right - 6.0;
 
-    // Tabs.
+    // Tabs: pills in the window bar, as motty draws them.
     let text_font = FontId::proportional(13.5);
-    let tab_y = 5.0;
-    let tab_h = BAR_HEIGHT - tab_y;
-    let tab_radius = CornerRadius {
-        nw: 8,
-        ne: 8,
-        sw: 0,
-        se: 0,
-    };
+    let tab_y = 6.0;
+    let tab_h = BAR_HEIGHT - 12.0;
+    let tab_radius = CornerRadius::same(6);
     let mut x = 8.0;
     for (index, (tab_id, title, color)) in titles.iter().enumerate() {
         let bound = controls_left - 34.0;
@@ -2631,7 +2677,7 @@ fn paint_tab_bar(
             break;
         }
         let is_active = index == active;
-        let text_color = if is_active { theme::TEXT } else { theme::MUTED };
+        let text_color = if is_active { theme.text } else { theme.muted };
         let galley = painter.layout_no_wrap(title.clone(), text_font.clone(), text_color);
         let tab_w = (54.0 + galley.size().x).min(250.0).min(bound - x);
         let rect = Rect::from_min_size(Pos2::new(x, tab_y), Vec2::new(tab_w, tab_h));
@@ -2640,19 +2686,15 @@ fn paint_tab_bar(
             egui::Id::new(("tab", *tab_id)),
             Sense::click_and_drag(),
         );
-        if is_active {
-            painter.rect_filled(rect, tab_radius, theme::WINDOW_BG);
+        let fill = if is_active {
+            theme.tab_active
         } else if response.hovered() {
-            painter.rect_filled(rect, tab_radius, theme::SURFACE);
-        }
-        let accent = color.unwrap_or(theme::ACCENT);
-        if is_active {
-            let line = Rect::from_min_size(
-                Pos2::new(rect.left() + 10.0, rect.bottom() - 2.0),
-                Vec2::new((tab_w - 20.0).max(0.0), 2.0),
-            );
-            painter.rect_filled(line, 1.0, accent.gamma_multiply(0.9));
-        }
+            theme.tab_hover
+        } else {
+            theme.tab
+        };
+        painter.rect_filled(rect, tab_radius, fill);
+        let accent = color.unwrap_or(theme.accent);
         painter.circle_filled(
             Pos2::new(rect.left() + 15.0, rect.center().y),
             3.0,
@@ -2681,7 +2723,7 @@ fn paint_tab_bar(
         );
         if is_active || response.hovered() || close_response.hovered() {
             if close_response.hovered() {
-                painter.circle_filled(close_rect.center(), 8.0, theme::SURFACE_HOVER);
+                painter.circle_filled(close_rect.center(), 8.0, theme.tab_close_hot);
             }
             painter.text(
                 close_rect.center(),
@@ -2689,9 +2731,9 @@ fn paint_tab_bar(
                 "×",
                 FontId::proportional(14.0),
                 if close_response.hovered() {
-                    theme::TEXT
+                    theme.text
                 } else {
-                    theme::MUTED
+                    theme.muted
                 },
             );
         }
@@ -2707,7 +2749,7 @@ fn paint_tab_bar(
                 .unwrap_or((0.0, 0.0));
             actions.drag_start = Some((*tab_id, title.clone(), local));
         }
-        x += tab_w + 2.0;
+        x += tab_w + 4.0;
     }
 
     // "+" after the tabs.
@@ -2717,7 +2759,7 @@ fn paint_tab_bar(
     );
     let plus_response = ui.interact(plus, egui::Id::new("tab-new"), Sense::click());
     if plus_response.hovered() {
-        painter.rect_filled(plus, CornerRadius::same(6), theme::SURFACE_HOVER);
+        painter.rect_filled(plus, CornerRadius::same(6), theme.surface_hover);
     }
     painter.text(
         plus.center(),
@@ -2725,9 +2767,9 @@ fn paint_tab_bar(
         "+",
         FontId::proportional(18.0),
         if plus_response.hovered() {
-            theme::TEXT
+            theme.text
         } else {
-            theme::MUTED
+            theme.muted
         },
     );
     if plus_response.clicked() {

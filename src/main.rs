@@ -18,6 +18,7 @@ mod layout;
 mod logs;
 mod pointer;
 mod pty;
+mod schemes;
 mod session;
 mod single;
 mod term;

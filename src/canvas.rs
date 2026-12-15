@@ -13,31 +13,10 @@ use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use fontdue::{Font, FontSettings, Metrics};
 
 use crate::term::CellData;
-
-const BG: [u8; 4] = [11, 14, 20, 255];
-const FG: [u8; 3] = [214, 220, 232];
-
-/// The 16 ANSI colours (One Dark-ish, tuned to sit quietly on the dark background).
-const ANSI: [[u8; 3]; 16] = [
-    [30, 35, 46],
-    [224, 108, 117],
-    [152, 195, 121],
-    [229, 192, 123],
-    [97, 175, 239],
-    [198, 120, 221],
-    [86, 182, 194],
-    [200, 206, 218],
-    [92, 99, 112],
-    [255, 130, 138],
-    [180, 217, 138],
-    [255, 215, 138],
-    [130, 185, 255],
-    [226, 155, 240],
-    [127, 214, 227],
-    [255, 255, 255],
-];
+use crate::theme::TermPalette;
 
 pub struct Canvas {
+    pub palette: TermPalette,
     font: Arc<Font>,
     cjk: Option<Arc<Font>>,
     px: f32,
@@ -82,7 +61,14 @@ impl Canvas {
         Self::cell_size_from_font(&font, px)
     }
 
-    pub fn new(width: usize, height: usize, font: &[u8], cjk: Option<&[u8]>, px: f32) -> Canvas {
+    pub fn new(
+        width: usize,
+        height: usize,
+        font: &[u8],
+        cjk: Option<&[u8]>,
+        px: f32,
+        palette: TermPalette,
+    ) -> Canvas {
         let font =
             Arc::new(Font::from_bytes(font, FontSettings::default()).expect("embedded font"));
         let cjk = cjk.and_then(|bytes| {
@@ -96,7 +82,7 @@ impl Canvas {
             .ok()
             .map(Arc::new)
         });
-        Self::new_with_font(width, height, font, cjk, px)
+        Self::new_with_font(width, height, font, cjk, px, palette)
     }
 
     pub fn new_with_font(
@@ -105,13 +91,21 @@ impl Canvas {
         font: Arc<Font>,
         cjk: Option<Arc<Font>>,
         px: f32,
+        palette: TermPalette,
     ) -> Canvas {
         let (cell_w, cell_h) = Self::cell_size_from_font(&font, px);
         let ascent = font
             .horizontal_line_metrics(px)
             .map(|line| line.ascent)
             .unwrap_or(px);
+        let bg = [
+            palette.background[0],
+            palette.background[1],
+            palette.background[2],
+            255,
+        ];
         Canvas {
+            palette,
             font,
             cjk,
             px,
@@ -122,7 +116,7 @@ impl Canvas {
             height,
             rows: (height / cell_h).max(1),
             cols: (width / cell_w).max(1),
-            pixels: vec![BG; width * height],
+            pixels: vec![bg; width * height],
             glyphs: HashMap::new(),
         }
     }
@@ -142,7 +136,13 @@ impl Canvas {
         self.rows = (self.height / self.cell_h).max(1);
         self.cols = (self.width / self.cell_w).max(1);
         self.pixels.clear();
-        self.pixels.resize(self.width * self.height, BG);
+        let bg = [
+            self.palette.background[0],
+            self.palette.background[1],
+            self.palette.background[2],
+            255,
+        ];
+        self.pixels.resize(self.width * self.height, bg);
     }
 
     /// Paints a block cursor: a filled rectangle under the cell, or its inverted
@@ -161,7 +161,12 @@ impl Canvas {
                         px[channel] = 255 - px[channel];
                     }
                 } else {
-                    *px = [FG[0], FG[1], FG[2], 255];
+                    *px = [
+                        self.palette.cursor[0],
+                        self.palette.cursor[1],
+                        self.palette.cursor[2],
+                        255,
+                    ];
                 }
             }
         }
@@ -220,6 +225,9 @@ impl Canvas {
             return;
         }
         self.fill_row(row);
+        let palette = self.palette.clone();
+        let bg_rgb = palette.background;
+        let fg_rgb = palette.foreground;
         let y0 = row * self.cell_h;
         let y1 = ((row + 1) * self.cell_h).min(self.height);
         for (col, cell) in cells.iter().enumerate().take(self.cols) {
@@ -227,18 +235,18 @@ impl Canvas {
             // stand out without a second palette.
             let inverse = cell.flags.contains(Flags::INVERSE) ^ cell.selected;
             let bg = if inverse {
-                color_to_rgb(cell.fg, FG)
+                color_to_rgb(cell.fg, fg_rgb, &palette)
             } else {
-                color_to_rgb(cell.bg, BG[..3].try_into().unwrap())
+                color_to_rgb(cell.bg, bg_rgb, &palette)
             };
             let fg = if inverse {
-                color_to_rgb(cell.bg, BG[..3].try_into().unwrap())
+                color_to_rgb(cell.bg, bg_rgb, &palette)
             } else {
-                color_to_rgb(cell.fg, FG)
+                color_to_rgb(cell.fg, fg_rgb, &palette)
             };
             let x0 = col * self.cell_w;
             let x1 = ((col + 1) * self.cell_w).min(self.width);
-            if bg != BG[..3] {
+            if bg != bg_rgb {
                 for y in y0..y1 {
                     for x in x0..x1 {
                         self.pixels[y * self.width + x] = [bg[0], bg[1], bg[2], 255];
@@ -255,10 +263,16 @@ impl Canvas {
     fn fill_row(&mut self, row: usize) {
         let y0 = row * self.cell_h;
         let y1 = ((row + 1) * self.cell_h).min(self.height);
+        let bg = [
+            self.palette.background[0],
+            self.palette.background[1],
+            self.palette.background[2],
+            255,
+        ];
         for y in y0..y1 {
             let line = &mut self.pixels[y * self.width..(y + 1) * self.width];
             for px in line {
-                *px = BG;
+                *px = bg;
             }
         }
     }
@@ -308,17 +322,17 @@ impl Canvas {
     }
 }
 
-fn color_to_rgb(color: Color, fallback: [u8; 3]) -> [u8; 3] {
+fn color_to_rgb(color: Color, fallback: [u8; 3], palette: &TermPalette) -> [u8; 3] {
     match color {
         Color::Named(named) => match named {
-            NamedColor::Background => [BG[0], BG[1], BG[2]],
+            NamedColor::Background => palette.background,
             NamedColor::Foreground => fallback,
             other => match named_index(other) {
-                Some(index) => ANSI[index as usize],
+                Some(index) => palette.ansi[index as usize],
                 None => fallback,
             },
         },
-        Color::Indexed(index) => indexed(index),
+        Color::Indexed(index) => indexed(index, palette),
         Color::Spec(rgb) => [rgb.r, rgb.g, rgb.b],
     }
 }
@@ -345,9 +359,9 @@ fn named_index(named: NamedColor) -> Option<u8> {
     })
 }
 
-fn indexed(index: u8) -> [u8; 3] {
+fn indexed(index: u8, palette: &TermPalette) -> [u8; 3] {
     match index {
-        0..=15 => ANSI[index as usize],
+        0..=15 => palette.ansi[index as usize],
         16..=231 => {
             let n = index - 16;
             let steps = [0u8, 95, 135, 175, 215, 255];
@@ -368,31 +382,53 @@ fn indexed(index: u8) -> [u8; 3] {
 mod tests {
     use super::*;
 
+    fn test_palette() -> TermPalette {
+        crate::theme::Theme::from_scheme(&crate::schemes::by_id("one-dark").unwrap()).term
+    }
+
     #[test]
     fn basic_colours_are_the_usual_ansi_ones() {
-        assert_eq!(color_to_rgb(Color::Named(NamedColor::Red), FG), ANSI[1]);
+        let palette = test_palette();
         assert_eq!(
-            color_to_rgb(Color::Named(NamedColor::Background), FG),
-            [11, 14, 20]
+            color_to_rgb(Color::Named(NamedColor::Red), palette.foreground, &palette),
+            palette.ansi[1]
         );
-        assert_eq!(color_to_rgb(Color::Named(NamedColor::Black), FG), ANSI[0]);
+        assert_eq!(
+            color_to_rgb(
+                Color::Named(NamedColor::Background),
+                palette.foreground,
+                &palette
+            ),
+            palette.background
+        );
+        assert_eq!(
+            color_to_rgb(
+                Color::Named(NamedColor::Black),
+                palette.foreground,
+                &palette
+            ),
+            palette.ansi[0]
+        );
     }
 
     #[test]
     fn indexed_cube_and_greyscale_match_the_xterm_palette() {
+        let palette = test_palette();
         // 16 + 36*1 + 6*2 + 3 = 16 + 51 = 67 -> r=1 (95), g=2 (135), b=3 (175)
-        assert_eq!(indexed(67), [95, 135, 175]);
+        assert_eq!(indexed(67, &palette), [95, 135, 175]);
         // 232 is the darkest grey (8), 255 the lightest (238).
-        assert_eq!(indexed(232), [8, 8, 8]);
-        assert_eq!(indexed(255), [238, 238, 238]);
+        assert_eq!(indexed(232, &palette), [8, 8, 8]);
+        assert_eq!(indexed(255, &palette), [238, 238, 238]);
     }
 
     #[test]
     fn true_colour_passes_through() {
+        let palette = test_palette();
         assert_eq!(
             color_to_rgb(
                 Color::Spec(alacritty_terminal::vte::ansi::Rgb { r: 1, g: 2, b: 3 }),
-                FG
+                palette.foreground,
+                &palette
             ),
             [1, 2, 3]
         );
@@ -412,7 +448,8 @@ mod tests {
     #[test]
     fn blank_previous_screen_does_not_scroll_the_first_prompt_away() {
         let font = Arc::new(Canvas::parse_font(crate::config::bundled_font()).unwrap());
-        let mut canvas = Canvas::new_with_font(200, 100, font, None, 14.0);
+        let palette = test_palette();
+        let mut canvas = Canvas::new_with_font(200, 100, font, None, 14.0, palette.clone());
         let blank_cell = || CellData {
             ch: ' ',
             fg: Color::Named(NamedColor::Foreground),
@@ -427,8 +464,14 @@ mod tests {
         screen[0][1].ch = '#';
         canvas.draw_screen(&screen, Some(&blank));
         let top = canvas.cell_h * canvas.width;
+        let bg = [
+            palette.background[0],
+            palette.background[1],
+            palette.background[2],
+            255,
+        ];
         assert!(
-            canvas.pixels[..top].iter().any(|pixel| pixel != &BG),
+            canvas.pixels[..top].iter().any(|pixel| pixel != &bg),
             "top row should contain the prompt after drawing over a blank screen"
         );
     }
