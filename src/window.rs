@@ -446,6 +446,7 @@ struct ImportDialog {
     context: String,
     namespace: String,
     kubectl: String,
+    color: String,
     error: Option<String>,
 }
 
@@ -457,6 +458,7 @@ impl ImportDialog {
             context: String::new(),
             namespace: String::new(),
             kubectl: String::new(),
+            color: String::new(),
             error: None,
         }
     }
@@ -1453,7 +1455,7 @@ impl WindowState {
         let mut log_cancel = false;
         let mut import_dialog = self.import.take();
         let mut settings_dialog = self.settings.take();
-        let mut import_submit: Option<(String, String, String, String, String)> = None;
+        let mut import_submit: Option<(String, String, String, String, String, String)> = None;
         let mut import_cancel = false;
         let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
             egui::Area::new(egui::Id::new("tab-bar"))
@@ -1685,6 +1687,8 @@ impl WindowState {
                         ui.text_edit_singleline(&mut dialog.namespace);
                         ui.label("kubectl 版本（留空 = 全局默认，如 1.34）");
                         ui.text_edit_singleline(&mut dialog.kubectl);
+                        ui.label("标签颜色（如 #ff8800 或 red，留空 = 无）");
+                        ui.text_edit_singleline(&mut dialog.color);
                         if let Some(error) = &dialog.error {
                             ui.colored_label(egui::Color32::from_rgb(240, 110, 110), error);
                         }
@@ -1696,6 +1700,7 @@ impl WindowState {
                                     dialog.context.clone(),
                                     dialog.namespace.clone(),
                                     dialog.kubectl.clone(),
+                                    dialog.color.clone(),
                                 ));
                             }
                             if ui.button("取消").clicked() {
@@ -2008,16 +2013,18 @@ impl WindowState {
         if import_cancel {
             self.import = None;
         }
-        if let Some((name, path, context, namespace, kubectl)) = import_submit {
+        if let Some((name, path, context, namespace, kubectl, color)) = import_submit {
             let context = (!context.trim().is_empty()).then(|| context.trim().to_string());
             let namespace = (!namespace.trim().is_empty()).then(|| namespace.trim().to_string());
             let kubectl = (!kubectl.trim().is_empty()).then(|| kubectl.trim().to_string());
+            let color = (!color.trim().is_empty()).then(|| color.trim().to_string());
             match config::import_kubeconfig(
                 &name,
                 std::path::Path::new(&path),
                 context.as_deref(),
                 namespace.as_deref(),
                 kubectl.as_deref(),
+                color.as_deref(),
             ) {
                 Ok(connection) => {
                     let source = TabSource::Connection(connection);

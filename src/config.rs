@@ -555,6 +555,7 @@ pub fn import_kubeconfig(
     context: Option<&str>,
     namespace: Option<&str>,
     kubectl: Option<&str>,
+    color: Option<&str>,
 ) -> io::Result<Connection> {
     let text = fs::read_to_string(source)?;
     // Refuse anything that is not a kubeconfig rather than importing a broken one.
@@ -586,7 +587,7 @@ pub fn import_kubeconfig(
     fs::write(dir.join("kubeconfig.yaml"), &text)?;
     let file = ConnectionFile {
         name: name.trim().to_string(),
-        color: None,
+        color: color.map(str::to_string),
         context: context.map(str::to_string),
         namespace: namespace.map(str::to_string),
         kubectl: kubectl.map(str::to_string),
@@ -819,9 +820,10 @@ users: []
             Some("prod"),
             Some("kube-system"),
             Some("1.34"),
+            Some("#ff8800"),
         )
         .unwrap();
-        let again = import_kubeconfig("生产 A", &source, None, None, None).unwrap();
+        let again = import_kubeconfig("生产 A", &source, None, None, None, None).unwrap();
         if let Some(saved) = saved {
             unsafe { std::env::set_var("KUBETERM_DATA_DIR", saved) };
         } else {
@@ -833,6 +835,7 @@ users: []
         assert_eq!(imported.file.name, "生产 A");
         assert_eq!(imported.file.context.as_deref(), Some("prod"));
         assert_eq!(imported.file.kubectl.as_deref(), Some("1.34"));
+        assert_eq!(imported.file.color.as_deref(), Some("#ff8800"));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -844,7 +847,7 @@ users: []
         fs::write(&source, "hello: world\n").unwrap();
         let saved = std::env::var("KUBETERM_DATA_DIR").ok();
         unsafe { std::env::set_var("KUBETERM_DATA_DIR", &root) };
-        let result = import_kubeconfig("bad", &source, None, None, None);
+        let result = import_kubeconfig("bad", &source, None, None, None, None);
         if let Some(saved) = saved {
             unsafe { std::env::set_var("KUBETERM_DATA_DIR", saved) };
         } else {
