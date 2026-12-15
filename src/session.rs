@@ -12,6 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::config;
+use crate::logs;
 use crate::pty::{self, Control, Pty};
 use crate::term::{CellData, Terminal};
 
@@ -116,6 +117,40 @@ impl Session {
         })
     }
 
+    /// A log pane (design D12): follows one pod and its workload's selector, so a
+    /// rolling update keeps the stream going. It is a session like any other -- the
+    /// follower is a shell loop, so it renders and scrolls like a terminal.
+    pub fn logs(
+        connection: &config::Connection,
+        namespace: &str,
+        pod: &str,
+        cols: usize,
+        rows: usize,
+    ) -> io::Result<Session> {
+        let derived = config::derive_kubeconfig(connection)?;
+        let env = config::session_env(Some(&derived));
+        let kubectl = config::kubectl_for(connection.file.kubectl.as_deref());
+        // Blocking on two kubectl calls (pod, owner) is acceptable when a log pane is
+        // opened; it is not in the paint path.
+        let selector = logs::resolve_selector(&kubectl, &env, namespace, pod)
+            .ok()
+            .flatten();
+        let script = logs::follow_script(
+            &kubectl.to_string_lossy(),
+            namespace,
+            selector.as_deref(),
+            pod,
+        );
+        let identity = Identity {
+            name: format!("logs:{}", pod),
+            context: connection.file.context.clone(),
+            namespace: Some(namespace.to_string()),
+            kubectl: connection.file.kubectl.clone(),
+        };
+        let busybox = config::busybox();
+        Self::spawn(identity, &busybox, &["sh", "-c", &script], env, cols, rows)
+    }
+
     /// Feeds all pending pty output into the terminal. Returns true if anything
     /// arrived (the caller then repaints).
     pub fn pump(&mut self) -> bool {
@@ -125,6 +160,11 @@ impl Session {
             got = true;
         }
         got
+    }
+
+    /// Scrolls the view through the scrollback (positive = back in time).
+    pub fn scroll(&mut self, lines: isize) {
+        self.terminal.scroll(lines);
     }
 
     pub fn write(&self, bytes: &[u8]) {

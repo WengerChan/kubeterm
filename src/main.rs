@@ -7,6 +7,7 @@
 
 mod canvas;
 mod config;
+mod logs;
 mod pty;
 mod session;
 mod term;
@@ -126,8 +127,10 @@ impl Running {
         if dirty {
             if let Some(session) = self.sessions.get(self.active) {
                 session.snapshot(&mut self.screen);
+                let cursor = session.terminal.cursor();
                 if let Some(canvas) = self.canvas.as_mut() {
                     canvas.draw_screen(&self.screen);
+                    canvas.draw_cursor(cursor.0, cursor.1, false);
                 }
             }
         }
@@ -211,8 +214,10 @@ impl Running {
             self.screen.clear();
             if let Some(session) = self.sessions.get(self.active) {
                 session.snapshot(&mut self.screen);
+                let cursor = session.terminal.cursor();
                 if let Some(canvas) = self.canvas.as_mut() {
                     canvas.draw_screen(&self.screen);
+                    canvas.draw_cursor(cursor.0, cursor.1, false);
                 }
             }
         }
@@ -252,11 +257,63 @@ impl Running {
         self.next_frame = Instant::now() + delay;
     }
 
+    fn close_active(&mut self) {
+        if let Some(session) = self.sessions.get(self.active) {
+            session.kill();
+        }
+        if self.sessions.is_empty() {
+            return;
+        }
+        self.sessions.remove(self.active);
+        if self.active >= self.sessions.len() {
+            self.active = self.sessions.len().saturating_sub(1);
+        }
+        if self.sessions.is_empty() {
+            self.open_tab(Open::Local);
+        }
+        self.redraw_active();
+    }
+
+    fn redraw_active(&mut self) {
+        self.screen.clear();
+        if let Some(session) = self.sessions.get(self.active) {
+            session.snapshot(&mut self.screen);
+            let cursor = session.terminal.cursor();
+            if let Some(canvas) = self.canvas.as_mut() {
+                canvas.draw_screen(&self.screen);
+                canvas.draw_cursor(cursor.0, cursor.1, false);
+            }
+        }
+        self.next_frame = Instant::now();
+    }
+
     fn key(&mut self, event: &KeyEvent) {
         if event.state != ElementState::Pressed {
             return;
         }
+        // App-level chords use Ctrl+Shift, so the plain Ctrl chords stay with the
+        // shell (design D15, motty's arbitration rule).
         let ctrl = self.modifiers.control_key();
+        let shift = self.modifiers.shift_key();
+        if ctrl && shift {
+            if let Key::Character(text) = &event.logical_key {
+                if text.eq_ignore_ascii_case("t") {
+                    self.open_tab(Open::Local);
+                    return;
+                }
+                if text.eq_ignore_ascii_case("w") {
+                    self.close_active();
+                    return;
+                }
+            }
+        }
+        if ctrl && matches!(event.logical_key, Key::Named(NamedKey::Tab)) {
+            if !self.sessions.is_empty() {
+                self.active = (self.active + 1) % self.sessions.len();
+                self.redraw_active();
+            }
+            return;
+        }
         let Some(session) = self.sessions.get(self.active) else {
             return;
         };
@@ -415,6 +472,19 @@ impl ApplicationHandler for App {
             }
             WindowEvent::ModifiersChanged(modifiers) => {
                 running.modifiers = modifiers.state();
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                // Wheel belongs to the terminal when the pointer is below the tab bar.
+                let lines = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => *y as f32 * 3.0,
+                    winit::event::MouseScrollDelta::PixelDelta(pos) => pos.y as f32 / 20.0,
+                };
+                if let Some(session) = running.sessions.get_mut(running.active) {
+                    if lines != 0.0 {
+                        session.scroll(lines.round() as isize);
+                        running.redraw_active();
+                    }
+                }
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 running.key(event);

@@ -194,6 +194,35 @@ jobs:
           set -o pipefail
           cargo build --release --locked 2>&1 | tee build.log
 
+      - name: fetch the runtime (winpty, busybox, kubectl) and lay out the zip
+        if: success()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = "dist/kubeterm"
+          New-Item -ItemType Directory -Force -Path "$stage/bin/kubectl" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$stage/bin/tools" | Out-Null
+          Copy-Item target/release/kubeterm.exe $stage/
+
+          # winpty (MIT), x64 pair next to the exe
+          Invoke-WebRequest -UseBasicParsing -Uri https://github.com/rprichard/winpty/releases/download/0.4.3/winpty-0.4.3-msvc2015.zip -OutFile winpty.zip
+          Expand-Archive winpty.zip -DestinationPath winpty
+          $dll = Get-ChildItem winpty -Recurse -Filter winpty.dll | Where-Object FullName -match 'x64' | Select-Object -First 1
+          $agent = Get-ChildItem winpty -Recurse -Filter winpty-agent.exe | Where-Object FullName -match 'x64' | Select-Object -First 1
+          Copy-Item $dll.FullName $stage/
+          Copy-Item $agent.FullName $stage/
+
+          # BusyBox-w32 (GPLv2): the shell every tab runs
+          Invoke-WebRequest -UseBasicParsing -Uri https://frippery.org/files/busybox/busybox64.exe -OutFile $stage/bin/busybox.exe
+
+          # kubectl: the stable release, pinned in the layout under its version
+          $stable = (Invoke-WebRequest -UseBasicParsing -Uri https://dl.k8s.io/release/stable.txt).Content.Trim()
+          New-Item -ItemType Directory -Force -Path "$stage/bin/kubectl/$stable" | Out-Null
+          Invoke-WebRequest -UseBasicParsing -Uri "https://dl.k8s.io/release/$stable/bin/windows/amd64/kubectl.exe" -OutFile "$stage/bin/kubectl/$stable/kubectl.exe"
+
+          Compress-Archive -Path $stage -DestinationPath dist/kubeterm.zip -Force
+          Get-ChildItem -Recurse $stage | Select-Object FullName, Length | Format-Table -AutoSize
+
       - name: upload the app
         if: always()
         uses: actions/upload-artifact@v4
@@ -201,6 +230,7 @@ jobs:
           name: kubeterm
           path: |
             target/release/kubeterm.exe
+            dist/kubeterm.zip
             build.log
           if-no-files-found: warn
 
@@ -214,6 +244,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/publish" && cd "$RUNNER_TEMP/publish"
           cp "$GITHUB_WORKSPACE/build.log" . 2>/dev/null || true
           cp "$GITHUB_WORKSPACE/target/release/kubeterm.exe" . 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE/dist/kubeterm.zip" . 2>/dev/null || true
           git init -q -b product-bin
           git add -A
           git -c user.name="kubeterm ci" -c user.email="ci@kubeterm.invalid" commit -qm "kubeterm build ${GITHUB_SHA:0:7}" || true

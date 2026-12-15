@@ -1,0 +1,175 @@
+//! Log panes (design D12): follow one pod, remember its workload's selector, and
+//! keep following the selector when the pod is recreated by a rollout.
+//!
+//! The selector is what makes the pane survive a rolling update: a pod name dies
+//! with the pod, the selector does not. A `kubectl logs -f` on a pod ends when the
+//! pod ends; the follower then looks up the selector's current pod and starts again.
+//!
+//! The pure parts (turning kubectl JSON into a selector, building the argument list)
+//! are tested on any OS; the process itself only runs on the target.
+
+use std::io;
+use std::path::Path;
+use std::process::Command;
+
+/// The label selector of the workload a pod belongs to, if it has one.
+///
+/// `kubectl get pod P -o json` names its owner (a ReplicaSet, StatefulSet, DaemonSet,
+/// or Job); the owner's own JSON carries the selector. A bare pod has no owner and
+/// therefore no selector: it is never recreated, so following its name is enough.
+pub fn resolve_selector(
+    kubectl: &Path,
+    env: &[(String, String)],
+    namespace: &str,
+    pod: &str,
+) -> io::Result<Option<String>> {
+    let pod_json = run_json(
+        kubectl,
+        env,
+        &["get", "pod", pod, "-n", namespace, "-o", "json"],
+    )?;
+    let Some((kind, name)) = owner_of(&pod_json) else {
+        return Ok(None);
+    };
+    let lower = kind.to_ascii_lowercase();
+    // The owner's name is what we need: a ReplicaSet's selector is the deployment's
+    // selector, and StatefulSet/DaemonSet/Job carry one directly.
+    let owner_json = run_json(
+        kubectl,
+        env,
+        &["get", &lower, &name, "-n", namespace, "-o", "json"],
+    )?;
+    Ok(selector_of(&owner_json))
+}
+
+/// The first owner reference of a pod: (kind, name).
+pub fn owner_of(pod_json: &str) -> Option<(String, String)> {
+    let value: serde_yaml::Value = serde_yaml::from_str(pod_json).ok()?;
+    let owner = value
+        .get("metadata")?
+        .get("ownerReferences")?
+        .as_sequence()?
+        .first()?;
+    let kind = owner.get("kind")?.as_str()?.to_string();
+    let name = owner.get("name")?.as_str()?.to_string();
+    Some((kind, name))
+}
+
+/// The label selector of a workload object (spec.selector), as "k=v,k2=v2".
+pub fn selector_of(workload_json: &str) -> Option<String> {
+    let value: serde_yaml::Value = serde_yaml::from_str(workload_json).ok()?;
+    let selector = value.get("spec")?.get("selector")?;
+    // A Deployment uses matchLabels/matchExpressions; StatefulSet, DaemonSet and Job
+    // use matchLabels. Labels are the part kubectl logs -l can express.
+    let labels = selector
+        .get("matchLabels")
+        .or(Some(selector))?
+        .as_mapping()?;
+    let parts: Vec<String> = labels
+        .iter()
+        .filter_map(|(key, value)| Some(format!("{}={}", key.as_str()?, value.as_str()?)))
+        .collect();
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(","))
+    }
+}
+
+fn run_json(kubectl: &Path, env: &[(String, String)], args: &[&str]) -> io::Result<String> {
+    let mut command = Command::new(kubectl);
+    command.args(args);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let output = command.output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "kubectl {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The shell loop that follows a selector: `kubectl logs -f` ends when the pod does,
+/// so the loop waits a second, asks again, and prints a marker when the pod changes.
+///
+/// A pod with no selector is followed by name; the loop still retries, because a
+/// pod can be rescheduled.
+pub fn follow_script(kubectl: &str, namespace: &str, selector: Option<&str>, pod: &str) -> String {
+    let quote = |value: &str| value.replace('\'', "");
+    let mut script = format!("NS={}; K=\"{}\"; ", quote(namespace), quote(kubectl));
+    if let Some(selector) = selector {
+        script.push_str(&format!(
+            "SEL='{}'; LAST=''; while true; do P=$(kubectl get pod -n \"$NS\" -l \"$SEL\" \
+             -o jsonpath='{{.items[0].metadata.name}}' 2>/dev/null); \
+             if [ -n \"$P\" ] && [ \"$P\" != \"$LAST\" ]; then LAST=\"$P\"; \
+             echo \"--- 跟随 $P ($SEL) ---\"; fi; \
+             if [ -n \"$P\" ]; then kubectl logs -f --tail=200 -n \"$NS\" \"$P\"; fi; sleep 1; done",
+            quote(selector)
+        ));
+    } else {
+        script.push_str(&format!(
+            "while true; do kubectl logs -f --tail=200 -n \"$NS\" '{}'; sleep 1; done",
+            quote(pod)
+        ));
+    }
+    script
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pod_owned_by_a_replicaset_names_it() {
+        let pod = r#"{"metadata":{"name":"web-1","ownerReferences":[{"kind":"ReplicaSet","name":"web-7d9c"}]}}"#;
+        assert_eq!(
+            owner_of(pod),
+            Some(("ReplicaSet".into(), "web-7d9c".into()))
+        );
+    }
+
+    #[test]
+    fn a_bare_pod_has_no_owner() {
+        assert_eq!(owner_of(r#"{"metadata":{"name":"web-1"}}"#), None);
+    }
+
+    #[test]
+    fn a_deployment_selector_is_comma_joined() {
+        let deployment = r#"{"spec":{"selector":{"matchLabels":{"app":"web","tier":"frontend"}}}}"#;
+        assert_eq!(
+            selector_of(deployment),
+            Some("app=web,tier=frontend".into())
+        );
+    }
+
+    #[test]
+    fn a_statefulset_selector_is_read_from_the_same_place() {
+        let sts = r#"{"spec":{"selector":{"matchLabels":{"app":"db"}}}}"#;
+        assert_eq!(selector_of(sts), Some("app=db".into()));
+    }
+
+    #[test]
+    fn a_selector_without_match_labels_is_none() {
+        let job = r#"{"spec":{"selector":{}}}"#;
+        assert_eq!(selector_of(job), None);
+    }
+
+    #[test]
+    fn the_follow_script_uses_the_selector_when_there_is_one() {
+        let script = follow_script("C:/bin/kubectl.exe", "default", Some("app=web"), "web-1");
+        assert!(script.contains("SEL='app=web'"));
+        assert!(script.contains("kubectl get pod -n \"$NS\" -l \"$SEL\""));
+        assert!(script.contains("kubectl logs -f --tail=200"));
+    }
+
+    #[test]
+    fn the_follow_script_falls_back_to_the_pod_name() {
+        let script = follow_script("kubectl", "ns", None, "web-1");
+        assert!(script.contains("'web-1'"));
+        assert!(!script.contains("SEL="));
+    }
+}

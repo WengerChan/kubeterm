@@ -18,9 +18,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ConnectionFile {
     pub name: String,
     #[serde(default)]
@@ -61,8 +61,23 @@ pub fn clusters_dir() -> PathBuf {
     data_dir().join("clusters")
 }
 
+/// Where binaries live: `%USERPROFILE%\.kubeterm\bin` when the user has one, else the
+/// `bin/` beside the executable. The second keeps the portable zip self-contained:
+/// extract it anywhere, run it, no profile setup; the profile still owns clusters/.
 pub fn bin_dir() -> PathBuf {
-    data_dir().join("bin")
+    let in_profile = data_dir().join("bin");
+    if in_profile.is_dir() {
+        return in_profile;
+    }
+    exe_dir().join("bin")
+}
+
+/// The directory holding the executable (for winpty.dll and the portable bin/).
+pub fn exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// File-provided and user-dropped tools; prepended to PATH for every session (D5).
@@ -76,10 +91,40 @@ pub fn busybox() -> PathBuf {
 
 /// The winpty pair sits beside the executable, like every other DLL the app ships.
 pub fn winpty_dll() -> PathBuf {
-    std::env::current_exe()
+    exe_dir().join("winpty.dll")
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct ConfigFile {
+    /// Which kubectl under bin/kubectl a connection uses when it names none.
+    #[serde(default)]
+    pub default_kubectl: Option<String>,
+}
+
+pub fn load_config() -> ConfigFile {
+    fs::read_to_string(data_dir().join("config.toml"))
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("winpty.dll")))
-        .unwrap_or_else(|| PathBuf::from("winpty.dll"))
+        .and_then(|text| toml::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// The kubectl to run for a connection: the version it names, else the configured
+/// default, else the newest installed one, else plain `kubectl` from PATH.
+pub fn kubectl_for(version: Option<&str>) -> PathBuf {
+    let pick = |version: &str| {
+        let path = kubectl(version);
+        path.is_file().then_some(path)
+    };
+    if let Some(path) = version.and_then(pick) {
+        return path;
+    }
+    if let Some(path) = load_config().default_kubectl.as_deref().and_then(pick) {
+        return path;
+    }
+    if let Some(newest) = kubectl_versions().last().cloned() {
+        return kubectl(&newest);
+    }
+    PathBuf::from("kubectl")
 }
 
 pub fn kubectl(version: &str) -> PathBuf {
@@ -215,9 +260,83 @@ pub fn ensure_layout() {
     }
 }
 
+/// A directory name for a connection: lowercase, no characters a Windows path or a
+/// git checkout would trip over.
+pub fn slugify(name: &str) -> String {
+    let mut slug = String::new();
+    for ch in name.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        } else if ch == '-' || ch == '_' || ch == '.' {
+            slug.push(ch);
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_matches('-').to_string();
+    if slug.is_empty() {
+        "cluster".to_string()
+    } else {
+        slug
+    }
+}
+
+/// Brings an existing kubeconfig into the config directory as a connection: the file
+/// is copied to `clusters/<slug>/kubeconfig.yaml` and `connection.toml` is written
+/// beside it. This is the only door by which a kubeconfig enters the app (design D8).
+pub fn import_kubeconfig(
+    name: &str,
+    source: &Path,
+    context: Option<&str>,
+    namespace: Option<&str>,
+    kubectl: Option<&str>,
+) -> io::Result<Connection> {
+    let text = fs::read_to_string(source)?;
+    // Refuse anything that is not a kubeconfig rather than importing a broken one.
+    let parsed: serde_yaml::Value = serde_yaml::from_str(&text).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: {error}", source.display()),
+        )
+    })?;
+    if parsed.get("clusters").is_none() || parsed.get("contexts").is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{}: not a kubeconfig (no clusters/contexts)",
+                source.display()
+            ),
+        ));
+    }
+    ensure_layout();
+    let base = slugify(name);
+    let mut slug = base.clone();
+    let mut attempt = 2;
+    while clusters_dir().join(&slug).exists() {
+        slug = format!("{base}-{attempt}");
+        attempt += 1;
+    }
+    let dir = clusters_dir().join(&slug);
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("kubeconfig.yaml"), &text)?;
+    let file = ConnectionFile {
+        name: name.trim().to_string(),
+        color: None,
+        context: context.map(str::to_string),
+        namespace: namespace.map(str::to_string),
+        kubectl: kubectl.map(str::to_string),
+    };
+    let toml_text = toml::to_string(&file).map_err(io::Error::other)?;
+    fs::write(dir.join("connection.toml"), toml_text)?;
+    Ok(Connection { slug, file, dir })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tests that set KUBETERM_DATA_DIR must not run at the same time as each other.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("kubeterm-test-{name}-{}", std::process::id()));
@@ -310,6 +429,7 @@ users: []
 
     #[test]
     fn session_env_keeps_the_parent_path_and_prepends_tools() {
+        let _env = ENV_LOCK.lock().unwrap();
         // KUBETERM_DATA_DIR points at a scratch tree with a tools directory in it.
         let dir = scratch("env");
         fs::create_dir_all(dir.join("bin").join("tools")).unwrap();
@@ -331,5 +451,67 @@ users: []
             .1
             .starts_with(&format!("{}", dir.join("bin").join("tools").display())));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_copies_the_kubeconfig_and_writes_a_connection() {
+        let _env = ENV_LOCK.lock().unwrap();
+        let root = scratch("import");
+        let source = root.join("incoming.yaml");
+        fs::write(
+            &source,
+            "apiVersion: v1\nkind: Config\nclusters: []\ncontexts: []\nusers: []\n",
+        )
+        .unwrap();
+        // SAFETY: single-threaded around this call; restored below.
+        let saved = std::env::var("KUBETERM_DATA_DIR").ok();
+        unsafe { std::env::set_var("KUBETERM_DATA_DIR", &root) };
+        let imported = import_kubeconfig(
+            "生产 A",
+            &source,
+            Some("prod"),
+            Some("kube-system"),
+            Some("1.34"),
+        )
+        .unwrap();
+        let again = import_kubeconfig("生产 A", &source, None, None, None).unwrap();
+        if let Some(saved) = saved {
+            unsafe { std::env::set_var("KUBETERM_DATA_DIR", saved) };
+        } else {
+            unsafe { std::env::remove_var("KUBETERM_DATA_DIR") };
+        }
+        assert_eq!(imported.slug, "a");
+        assert_eq!(again.slug, "a-2");
+        assert!(imported.dir.join("kubeconfig.yaml").is_file());
+        assert_eq!(imported.file.name, "生产 A");
+        assert_eq!(imported.file.context.as_deref(), Some("prod"));
+        assert_eq!(imported.file.kubectl.as_deref(), Some("1.34"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn import_refuses_something_that_is_not_a_kubeconfig() {
+        let _env = ENV_LOCK.lock().unwrap();
+        let root = scratch("reject");
+        let source = root.join("not.yaml");
+        fs::write(&source, "hello: world\n").unwrap();
+        let saved = std::env::var("KUBETERM_DATA_DIR").ok();
+        unsafe { std::env::set_var("KUBETERM_DATA_DIR", &root) };
+        let result = import_kubeconfig("bad", &source, None, None, None);
+        if let Some(saved) = saved {
+            unsafe { std::env::set_var("KUBETERM_DATA_DIR", saved) };
+        } else {
+            unsafe { std::env::remove_var("KUBETERM_DATA_DIR") };
+        }
+        assert!(result.is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn slugs_are_safe_directory_names() {
+        assert_eq!(slugify("生产 A"), "a");
+        assert_eq!(slugify("Prod / Cluster #1"), "prod-cluster-1");
+        assert_eq!(slugify("my.cluster_2"), "my.cluster_2");
+        assert_eq!(slugify("  "), "cluster");
     }
 }

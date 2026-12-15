@@ -62,6 +62,28 @@ impl Canvas {
         &self.pixels
     }
 
+    /// Paints a block cursor: a filled rectangle under the cell, or its inverted
+    /// colour. The caret is the one thing that changes while the screen is idle.
+    pub fn draw_cursor(&mut self, col: usize, row: usize, invert: bool) {
+        if row >= self.rows || col >= self.cols {
+            return;
+        }
+        let x0 = col * self.cell_w;
+        let y0 = row * self.cell_h;
+        for y in y0..((y0 + self.cell_h).min(self.height)) {
+            for x in x0..((x0 + self.cell_w).min(self.width)) {
+                let px = &mut self.pixels[y * self.width + x];
+                if invert {
+                    for channel in 0..3 {
+                        px[channel] = 255 - px[channel];
+                    }
+                } else {
+                    *px = [220, 220, 220, 255];
+                }
+            }
+        }
+    }
+
     /// Paints the whole visible screen. Row-level damage is the next optimisation;
     /// this still avoids egui's rasteriser for the grid.
     pub fn draw_screen(&mut self, screen: &[Vec<CellData>]) {

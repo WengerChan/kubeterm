@@ -12,6 +12,7 @@ use std::sync::mpsc::Sender;
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::vte::ansi::{Color, Processor};
@@ -82,9 +83,20 @@ impl Terminal {
 
     pub fn feed(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
+        // New output means the user wants to see the tail again, not stay parked in
+        // the scrollback.
+        let offset = self.term.grid().display_offset();
+        if offset > 0 {
+            self.term.scroll_display(Scroll::Delta(-(offset as i32)));
+        }
         // Damage is not consumed here; the caller asks for the whole screen when it
         // repaints (a row-level damage pass is the next optimisation, spike P3).
         self.term.reset_damage();
+    }
+
+    /// Mouse wheel: positive scrolls back into the history.
+    pub fn scroll(&mut self, lines: isize) {
+        self.term.scroll_display(Scroll::Delta(lines as i32));
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
@@ -143,9 +155,14 @@ impl Terminal {
         }
     }
 
-    /// Scrolls the view into the scrollback (positive = back in time).
-    pub fn scroll(&mut self, lines: isize) {
-        self.term
-            .scroll_display(alacritty_terminal::grid::Scroll::Delta(lines as i32));
+    /// Where the cursor is, in screen cells.
+    pub fn cursor(&self) -> (usize, usize) {
+        let point = self.term.grid().cursor.point;
+        (point.column.0, point.line.0.max(0) as usize)
+    }
+
+    /// Whether the cursor is visible (a program can hide it with DECTCEM).
+    pub fn cursor_visible(&self) -> bool {
+        self.term.grid().cursor.point.line >= 0
     }
 }

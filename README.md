@@ -18,13 +18,30 @@
 
 ```
 docs/design.md            设计基线（决策、架构、机制、风险）
-spike/                    可行性验证
-  src/main.rs             P1：VT 解析 → 单元格网格，含 5 个测试
-  src/winpty.rs           P2：winpty 客户端（仅 Windows，运行期加载 DLL）
-  src/bin/winpty_probe.rs P2：自检探针，用 winpty 启动自己并检查 TTY
-  SPIKE.md                三项检查的判据与运行步骤
-.github/workflows/ci.yml  Windows 上构建并跑 P1/P2
+src/                      产品骨架
+  main.rs                 窗口循环（winit + egui-winit + softbuffer）与输入
+  canvas.rs               终端画布（fontdue 字形缓存，网格自己画）
+  term.rs                 终端模型（alacritty_terminal 包一层）
+  pty/mod.rs, pty/winpty.rs  PTY 接缝 + Windows 后端（2016 必须走 winpty）
+  config.rs               .kubeterm 布局、连接、派生 kubeconfig、kubectl 选择
+  session.rs              会话：pty + 终端 + IO 线程（本地 / 集群 / 日志）
+  logs.rs                 日志跟随：pod → selector，重建后继续
+spike/                    可行性验证（P1 VT、P2 winpty、P3 渲染）
+CI                        probe / checks / product 三个 job
 ```
+
+## 运行
+
+CI 的 `product` job 会打出 `dist/kubeterm.zip`：`kubeterm.exe`、`winpty.dll`、`winpty-agent.exe`、`bin/busybox.exe`、`bin/kubectl/<version>/kubectl.exe`、`bin/tools/`。解压到任意目录，直接运行 `kubeterm.exe`（不写注册表、不需要管理员）。
+
+集群连接放在 `%USERPROFILE%\.kubeterm\clusters\<slug>\`：
+
+```
+connection.toml      name = "生产 A" / context = "prod" / namespace = "default" / kubectl = "1.34"
+kubeconfig.yaml      该集群的 kubeconfig（原文件）
+```
+
+`.session-<pid>.yaml` 由程序在会话启动时派生（钉住 context/namespace），可删除。
 
 ## 本地跑 P1
 
