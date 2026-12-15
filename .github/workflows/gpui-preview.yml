@@ -1,0 +1,72 @@
+name: gpui-preview
+
+# Branch-only experiment: build an alternative GPUI workbench shell and publish
+# it to the gpui-bin branch (the product flow stays on main / product-bin).
+on:
+  push:
+    branches: [gpui-workbench]
+    paths:
+      - 'gpui-preview/**'
+      - '.github/workflows/gpui-preview.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: gpui-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gpui:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    defaults:
+      run:
+        working-directory: gpui-preview
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: cache cargo and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: gpui-preview -> target
+          key: gpui-preview
+
+      - name: build the GPUI workbench preview
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build --release --locked 2>&1 | tee build.log
+
+      - name: upload the gpui preview
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kubeterm-gpui
+          path: |
+            gpui-preview/target/release/kubeterm-gpui.exe
+            gpui-preview/build.log
+          if-no-files-found: warn
+
+      - name: publish the gpui preview to gpui-bin
+        if: always() && github.event_name == 'push'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/gpui-publish" && cd "$RUNNER_TEMP/gpui-publish"
+          cp "$GITHUB_WORKSPACE/gpui-preview/build.log" . 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE/gpui-preview/target/release/kubeterm-gpui.exe" . 2>/dev/null || true
+          git init -q -b gpui-bin
+          git add -A
+          git -c user.name="kubeterm ci" -c user.email="ci@kubeterm.invalid" commit -qm "gpui preview build ${GITHUB_SHA:0:7}" || true
+          git push -q --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gpui-bin
