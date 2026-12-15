@@ -715,7 +715,51 @@ impl ApplicationHandler for App {
     }
 }
 
+/// `kubeterm.exe --smoke`: no window, one local session, print what the terminal
+/// screen holds. It exercises the product path (config, winpty, terminal model) on a
+/// machine without a desktop -- a service session, a CI runner, a WinRM command.
+fn smoke() -> i32 {
+    config::ensure_layout();
+    let mut session = match Session::local(80, 24) {
+        Ok(session) => session,
+        Err(error) => {
+            eprintln!("smoke: could not open a local session: {error}");
+            return 1;
+        }
+    };
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    session.write(b"echo KUBETERM-SMOKE; uname -a\r");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while std::time::Instant::now() < deadline {
+        session.pump();
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    let mut screen = Vec::new();
+    session.snapshot(&mut screen);
+    let mut found = false;
+    for row in &screen {
+        let line: String = row.iter().map(|cell| cell.ch).collect();
+        let line = line.trim_end();
+        if !line.is_empty() {
+            println!("{line}");
+        }
+        if line.contains("KUBETERM-SMOKE") {
+            found = true;
+        }
+    }
+    session.kill();
+    if found {
+        0
+    } else {
+        eprintln!("smoke: the shell never echoed the marker");
+        1
+    }
+}
+
 fn main() {
+    if std::env::args().any(|arg| arg == "--smoke") {
+        std::process::exit(smoke());
+    }
     // Windows rounds a 16 ms wait to its 15.6 ms tick without this; spike P3 needed
     // timeBeginPeriod(1) to keep a 60 fps cadence.
     #[cfg(windows)]

@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use fontdue::{Font, FontSettings, Metrics};
 
@@ -126,13 +127,33 @@ impl Canvas {
             return;
         }
         self.fill_row(row);
+        let y0 = row * self.cell_h;
+        let y1 = ((row + 1) * self.cell_h).min(self.height);
         for (col, cell) in cells.iter().enumerate().take(self.cols) {
+            let inverse = cell.flags.contains(Flags::INVERSE);
+            let bg = if inverse {
+                color_to_rgb(cell.fg, FG)
+            } else {
+                color_to_rgb(cell.bg, BG[..3].try_into().unwrap())
+            };
+            let fg = if inverse {
+                color_to_rgb(cell.bg, BG[..3].try_into().unwrap())
+            } else {
+                color_to_rgb(cell.fg, FG)
+            };
+            let x0 = col * self.cell_w;
+            let x1 = ((col + 1) * self.cell_w).min(self.width);
+            if bg != BG[..3] {
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        self.pixels[y * self.width + x] = [bg[0], bg[1], bg[2], 255];
+                    }
+                }
+            }
             if cell.ch == ' ' {
                 continue;
             }
-            let fg = color_to_rgb(cell.fg, FG);
-            let x = col as i32 * self.cell_w as i32;
-            self.draw_glyph(row, x, cell.ch, fg);
+            self.draw_glyph(row, x0 as i32, cell.ch, fg);
         }
     }
 

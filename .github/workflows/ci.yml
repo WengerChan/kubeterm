@@ -223,6 +223,14 @@ jobs:
           Compress-Archive -Path $stage -DestinationPath dist/kubeterm.zip -Force
           Get-ChildItem -Recurse $stage | Select-Object FullName, Length | Format-Table -AutoSize
 
+      - name: smoke - the product path without a window (winpty + busybox + terminal)
+        if: success()
+        shell: pwsh
+        run: |
+          $out = (& .\dist\kubeterm\kubeterm.exe --smoke 2>&1) -join "`n"
+          Write-Host $out
+          if ($out -notmatch 'KUBETERM-SMOKE') { throw 'the terminal never showed the marker' }
+
       - name: upload the app
         if: always()
         uses: actions/upload-artifact@v4
