@@ -96,16 +96,29 @@ pub fn home() -> Option<String> {
         .or_else(|| std::env::var("HOME").ok())
 }
 
-/// A system CJK font to fall back to for characters Hack has no glyph for. Windows
-/// ships Microsoft YaHei and SimSun; either works. The product will bundle a
-/// monospace CJK subset instead (design D14) once the UI is stable.
+/// The bundled monospace CJK font (Noto Sans Mono CJK SC, SIL OFL 1.1). Its
+/// half-width Latin and full-width CJK advances are strictly 2:1, so terminal
+/// tables stay aligned (design D14).
+pub fn bundled_font() -> &'static [u8] {
+    include_bytes!("../assets/NotoSansMonoCJKsc-Regular.otf")
+}
+
+/// The terminal font: a user override from `config.toml` (`font = path`), else the
+/// bundled Noto Mono CJK.
+pub fn terminal_font() -> Vec<u8> {
+    if let Some(path) = load_config().font {
+        if let Ok(bytes) = fs::read(&path) {
+            return bytes;
+        }
+        eprintln!("kubeterm: could not read terminal font {path}");
+    }
+    bundled_font().to_vec()
+}
+
+/// The CJK fallback for egui labels/chrome. It is the bundled font too, so the UI
+/// does not depend on fonts installed on the target machine.
 pub fn cjk_font() -> Option<Vec<u8>> {
-    const CANDIDATES: [&str; 3] = [
-        r"C:\Windows\Fonts\msyh.ttc",
-        r"C:\Windows\Fonts\simsun.ttc",
-        r"C:\Windows\Fonts\simhei.ttf",
-    ];
-    CANDIDATES.iter().find_map(|path| fs::read(path).ok())
+    Some(bundled_font().to_vec())
 }
 
 /// The winpty pair sits beside the executable, like every other DLL the app ships.
@@ -118,6 +131,14 @@ pub struct ConfigFile {
     /// Which kubectl under bin/kubectl a connection uses when it names none.
     #[serde(default)]
     pub default_kubectl: Option<String>,
+    /// Optional path to a terminal font file; the bundled Noto Mono CJK is the
+    /// default (design D14).
+    #[serde(default)]
+    pub font: Option<String>,
+    /// Base URL for kubectl downloads (default https://dl.k8s.io); an internal
+    /// mirror can be configured (design D10).
+    #[serde(default)]
+    pub kubectl_mirror: Option<String>,
 }
 
 pub fn load_config() -> ConfigFile {
@@ -125,6 +146,78 @@ pub fn load_config() -> ConfigFile {
         .ok()
         .and_then(|text| toml::from_str(&text).ok())
         .unwrap_or_default()
+}
+
+/// The saved tab/pane structure (design D13): enough to rebuild the layout, never
+/// process state or scrollback.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct SavedLayout {
+    #[serde(default)]
+    pub windows: Vec<SavedWindow>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct SavedWindow {
+    #[serde(default)]
+    pub tabs: Vec<SavedTab>,
+    #[serde(default)]
+    pub active: usize,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct SavedTab {
+    pub source: SavedSource,
+    pub layout: SavedNode,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SavedSource {
+    Local,
+    Connection {
+        slug: String,
+    },
+    Logs {
+        slug: String,
+        namespace: String,
+        pod: String,
+    },
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SavedNode {
+    Leaf,
+    Split {
+        orientation: String,
+        ratio: f32,
+        first: Box<SavedNode>,
+        second: Box<SavedNode>,
+    },
+}
+
+pub fn load_layout() -> SavedLayout {
+    let path = data_dir().join("layout.toml");
+    let Ok(text) = fs::read_to_string(&path) else {
+        return SavedLayout::default();
+    };
+    match toml::from_str::<SavedLayout>(&text) {
+        Ok(layout) => layout,
+        Err(error) => {
+            eprintln!("kubeterm: {}: {error}", path.display());
+            SavedLayout::default()
+        }
+    }
+}
+
+pub fn save_layout(layout: &SavedLayout) -> io::Result<()> {
+    let dir = data_dir();
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("layout.toml");
+    let tmp = dir.join("layout.toml.tmp");
+    let text = toml::to_string(layout).map_err(io::Error::other)?;
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, &path)
 }
 
 /// The kubectl to run for a connection: the version it names, else the configured
@@ -148,6 +241,152 @@ pub fn kubectl_for(version: Option<&str>) -> PathBuf {
 
 pub fn kubectl(version: &str) -> PathBuf {
     bin_dir().join("kubectl").join(version).join("kubectl.exe")
+}
+
+pub fn normalize_kubectl_version(version: &str) -> String {
+    version.trim().trim_start_matches('v').to_string()
+}
+
+/// The download URL for a kubectl version: the configured mirror (or dl.k8s.io)
+/// plus the official release layout (design D10).
+pub fn kubectl_download_url(version: &str, mirror: Option<&str>) -> String {
+    let base = mirror
+        .map(str::trim)
+        .filter(|base| !base.is_empty())
+        .unwrap_or("https://dl.k8s.io")
+        .trim_end_matches('/');
+    let version = normalize_kubectl_version(version);
+    format!("{base}/release/v{version}/bin/windows/amd64/kubectl.exe")
+}
+
+/// Downloads kubectl into `bin/kubectl/<version>/kubectl.exe` via PowerShell (which
+/// exists on every Server 2016 and can enable TLS 1.2; design D10). Non-Windows
+/// builds cannot download the Windows binary.
+pub fn install_kubectl(version: &str) -> io::Result<PathBuf> {
+    let version = normalize_kubectl_version(version);
+    if version.is_empty()
+        || !version
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || ch == '.' || ch == '-')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid kubectl version: {version}"),
+        ));
+    }
+    let target = kubectl(&version);
+    if target.is_file() {
+        return Ok(target);
+    }
+    #[cfg(windows)]
+    {
+        use std::process::Command;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp = target.with_extension("exe.tmp");
+        let url = kubectl_download_url(&version, load_config().kubectl_mirror.as_deref());
+        let tmp_text = tmp.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri '{url}' -OutFile '{tmp_text}'"
+        );
+        let status = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &script,
+            ])
+            .status()?;
+        if !status.success() {
+            let _ = fs::remove_file(&tmp);
+            return Err(io::Error::other(format!(
+                "kubectl {version} download failed ({status})"
+            )));
+        }
+        fs::rename(&tmp, &target)?;
+        Ok(target)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "kubectl downloads are implemented on Windows only",
+        ))
+    }
+}
+
+pub fn save_config(config: &ConfigFile) -> io::Result<()> {
+    fs::create_dir_all(data_dir())?;
+    let text = toml::to_string(config).map_err(io::Error::other)?;
+    fs::write(data_dir().join("config.toml"), text)
+}
+
+/// The kubectl binary's self-reported version (without leading `v`), cached per
+/// path. Falls back to None when the binary is missing or does not answer.
+pub fn kubectl_version(path: &Path) -> Option<String> {
+    use std::collections::HashMap;
+    use std::process::Command;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(version) = guard.get(path) {
+            return version.clone();
+        }
+    }
+    let version = Command::new(path)
+        .args(["version", "--client", "-o", "json"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| {
+            serde_yaml::from_str::<serde_yaml::Value>(&String::from_utf8_lossy(&output.stdout)).ok()
+        })
+        .and_then(|value| {
+            value
+                .get("clientVersion")?
+                .get("gitVersion")?
+                .as_str()
+                .map(|version| version.trim_start_matches('v').to_string())
+        });
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(path.to_path_buf(), version.clone());
+    }
+    version
+}
+
+/// The context and namespace a connection actually uses: the connection.toml
+/// overrides, then the kubeconfig current-context / its namespace.
+pub fn kubeconfig_context_namespace(connection: &Connection) -> (Option<String>, Option<String>) {
+    let parsed = fs::read_to_string(connection.dir.join("kubeconfig.yaml"))
+        .ok()
+        .and_then(|text| serde_yaml::from_str::<serde_yaml::Value>(&text).ok());
+    let context = connection.file.context.clone().or_else(|| {
+        parsed
+            .as_ref()?
+            .get("current-context")?
+            .as_str()
+            .map(str::to_string)
+    });
+    let namespace = connection.file.namespace.clone().or_else(|| {
+        let value = parsed.as_ref()?;
+        let wanted = context.as_deref()?;
+        for entry in value.get("contexts")?.as_sequence()? {
+            if entry.get("name").and_then(|name| name.as_str()) == Some(wanted) {
+                return entry
+                    .get("context")?
+                    .get("namespace")?
+                    .as_str()
+                    .map(str::to_string);
+            }
+        }
+        None
+    });
+    (context, namespace)
 }
 
 /// Versions installed under bin/kubectl (one directory each).
@@ -420,6 +659,77 @@ users: []
             original
         );
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kubectl_download_urls_use_the_mirror_and_normalize_v_prefix() {
+        assert_eq!(
+            kubectl_download_url("1.34", None),
+            "https://dl.k8s.io/release/v1.34/bin/windows/amd64/kubectl.exe"
+        );
+        assert_eq!(
+            kubectl_download_url("v1.34.2", Some("https://mirror.example/")),
+            "https://mirror.example/release/v1.34.2/bin/windows/amd64/kubectl.exe"
+        );
+    }
+
+    #[test]
+    fn saved_layout_roundtrips_through_toml() {
+        let layout = SavedLayout {
+            windows: vec![SavedWindow {
+                active: 1,
+                tabs: vec![
+                    SavedTab {
+                        source: SavedSource::Local,
+                        layout: SavedNode::Leaf,
+                    },
+                    SavedTab {
+                        source: SavedSource::Connection {
+                            slug: "prod".into(),
+                        },
+                        layout: SavedNode::Split {
+                            orientation: "horizontal".into(),
+                            ratio: 0.4,
+                            first: Box::new(SavedNode::Leaf),
+                            second: Box::new(SavedNode::Split {
+                                orientation: "vertical".into(),
+                                ratio: 0.6,
+                                first: Box::new(SavedNode::Leaf),
+                                second: Box::new(SavedNode::Leaf),
+                            }),
+                        },
+                    },
+                ],
+            }],
+        };
+        let text = toml::to_string(&layout).unwrap();
+        let back: SavedLayout = toml::from_str(&text).unwrap();
+        assert_eq!(back, layout);
+    }
+
+    #[test]
+    fn effective_context_and_namespace_come_from_the_kubeconfig_when_not_configured() {
+        let dir = scratch("effective");
+        fs::write(
+            dir.join("kubeconfig.yaml"),
+            "apiVersion: v1\nkind: Config\ncurrent-context: prod\ncontexts:\n- name: prod\n  context:\n    cluster: prod\n    namespace: kube-system\nclusters: []\nusers: []\n",
+        )
+        .unwrap();
+        let connection = Connection {
+            slug: "prod".into(),
+            file: ConnectionFile {
+                name: "prod".into(),
+                color: None,
+                context: None,
+                namespace: None,
+                kubectl: None,
+            },
+            dir: dir.clone(),
+        };
+        let (context, namespace) = kubeconfig_context_namespace(&connection);
+        assert_eq!(context.as_deref(), Some("prod"));
+        assert_eq!(namespace.as_deref(), Some("kube-system"));
         let _ = fs::remove_dir_all(&dir);
     }
 

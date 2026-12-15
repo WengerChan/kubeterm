@@ -12,6 +12,53 @@ use std::io;
 use std::path::Path;
 use std::process::Command;
 
+/// One pod as shown in the log pane picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PodSummary {
+    pub name: String,
+    pub phase: String,
+}
+
+/// Lists the pods in a namespace (sorted by name). The picker uses this instead of
+/// asking the user to type a pod name blind.
+pub fn list_pods(
+    kubectl: &Path,
+    env: &[(String, String)],
+    namespace: &str,
+) -> io::Result<Vec<PodSummary>> {
+    let json = run_json(
+        kubectl,
+        env,
+        &["get", "pods", "-n", namespace, "-o", "json"],
+    )?;
+    Ok(pods_from_json(&json))
+}
+
+/// The pure part of `list_pods`: turns `kubectl get pods -o json` into summaries.
+pub fn pods_from_json(json: &str) -> Vec<PodSummary> {
+    let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(json) else {
+        return Vec::new();
+    };
+    let Some(items) = value.get("items").and_then(|items| items.as_sequence()) else {
+        return Vec::new();
+    };
+    let mut pods: Vec<PodSummary> = items
+        .iter()
+        .filter_map(|item| {
+            let name = item.get("metadata")?.get("name")?.as_str()?.to_string();
+            let phase = item
+                .get("status")
+                .and_then(|status| status.get("phase"))
+                .and_then(|phase| phase.as_str())
+                .unwrap_or("")
+                .to_string();
+            Some(PodSummary { name, phase })
+        })
+        .collect();
+    pods.sort_by(|a, b| a.name.cmp(&b.name));
+    pods
+}
+
 /// The label selector of the workload a pod belongs to, if it has one.
 ///
 /// `kubectl get pod P -o json` names its owner (a ReplicaSet, StatefulSet, DaemonSet,
@@ -122,6 +169,34 @@ pub fn follow_script(kubectl: &str, namespace: &str, selector: Option<&str>, pod
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pod_list_json_becomes_sorted_summaries() {
+        let json = r#"{"items":[
+            {"metadata":{"name":"web-b"},"status":{"phase":"Running"}},
+            {"metadata":{"name":"web-a"},"status":{"phase":"Pending"}},
+            {"metadata":{}}
+        ]}"#;
+        assert_eq!(
+            pods_from_json(json),
+            vec![
+                PodSummary {
+                    name: "web-a".into(),
+                    phase: "Pending".into()
+                },
+                PodSummary {
+                    name: "web-b".into(),
+                    phase: "Running".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_or_invalid_pod_list_is_empty() {
+        assert!(pods_from_json(r#"{"items":[]}"#).is_empty());
+        assert!(pods_from_json("not json").is_empty());
+    }
 
     #[test]
     fn a_pod_owned_by_a_replicaset_names_it() {

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
+use fontdue::Font;
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::Window;
@@ -20,12 +21,15 @@ use crate::canvas::Canvas;
 use crate::config;
 use crate::drag::{Point, Rect, WindowArea};
 use crate::layout::{self, Direction, Layout, Orientation};
+use crate::logs;
 use crate::session::{Identity, Session};
 use crate::term::CellData;
 
 /// Height of the tab bar in logical pixels.
 pub(crate) const BAR_HEIGHT: f32 = 30.0;
 const FONT_SIZE: f32 = 14.0;
+/// Height of the per-pane status bar in logical pixels (design D16).
+const STATUS_HEIGHT: f32 = 18.0;
 
 static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_PANE_ID: AtomicU64 = AtomicU64::new(1);
@@ -56,6 +60,117 @@ impl TabSource {
             } => Session::logs(connection, namespace, pod, cols, rows),
         }
     }
+
+    fn to_saved(&self) -> config::SavedSource {
+        match self {
+            TabSource::Local => config::SavedSource::Local,
+            TabSource::Connection(connection) => config::SavedSource::Connection {
+                slug: connection.slug.clone(),
+            },
+            TabSource::Logs {
+                connection,
+                namespace,
+                pod,
+            } => config::SavedSource::Logs {
+                slug: connection.slug.clone(),
+                namespace: namespace.clone(),
+                pod: pod.clone(),
+            },
+        }
+    }
+
+    fn from_saved(
+        saved: &config::SavedSource,
+        connections: &[config::Connection],
+    ) -> Option<TabSource> {
+        match saved {
+            config::SavedSource::Local => Some(TabSource::Local),
+            config::SavedSource::Connection { slug } => connections
+                .iter()
+                .find(|connection| &connection.slug == slug)
+                .cloned()
+                .map(TabSource::Connection),
+            config::SavedSource::Logs {
+                slug,
+                namespace,
+                pod,
+            } => connections
+                .iter()
+                .find(|connection| &connection.slug == slug)
+                .cloned()
+                .map(|connection| TabSource::Logs {
+                    connection,
+                    namespace: namespace.clone(),
+                    pod: pod.clone(),
+                }),
+        }
+    }
+}
+
+fn saved_node(layout: &Layout) -> config::SavedNode {
+    match layout {
+        Layout::Split {
+            orientation,
+            ratio,
+            first,
+            second,
+            ..
+        } => config::SavedNode::Split {
+            orientation: match orientation {
+                Orientation::Horizontal => "horizontal".into(),
+                Orientation::Vertical => "vertical".into(),
+            },
+            ratio: *ratio,
+            first: Box::new(saved_node(first)),
+            second: Box::new(saved_node(second)),
+        },
+        Layout::Empty | Layout::Leaf(_) => config::SavedNode::Leaf,
+    }
+}
+
+fn restore_node(
+    node: &config::SavedNode,
+    source: &TabSource,
+    cols: usize,
+    rows: usize,
+    panes: &mut Vec<Pane>,
+) -> io::Result<Layout> {
+    match node {
+        config::SavedNode::Leaf => {
+            let session = source.spawn(cols, rows)?;
+            let pane_id = NEXT_PANE_ID.fetch_add(1, Ordering::Relaxed);
+            let placeholder = Rect {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            };
+            panes.push(Pane::new(pane_id, session, placeholder));
+            Ok(Layout::leaf(pane_id))
+        }
+        config::SavedNode::Split {
+            orientation,
+            ratio,
+            first,
+            second,
+        } => {
+            let first_layout = restore_node(first, source, cols, rows, panes)?;
+            let second_layout = restore_node(second, source, cols, rows, panes)?;
+            let orientation = if orientation == "vertical" {
+                Orientation::Vertical
+            } else {
+                Orientation::Horizontal
+            };
+            let split_id = NEXT_SPLIT_ID.fetch_add(1, Ordering::Relaxed);
+            Ok(Layout::split(
+                split_id,
+                orientation,
+                *ratio,
+                first_layout,
+                second_layout,
+            ))
+        }
+    }
 }
 
 /// A tab is one connection (or local shell) and its split panes. The identity is
@@ -73,6 +188,9 @@ pub(crate) struct Tab {
 struct Pane {
     id: u64,
     session: Session,
+    /// The full pane rectangle including its status bar.
+    outer: Rect,
+    /// The terminal grid area below the status bar.
     rect: Rect,
     canvas: Option<Canvas>,
     screen: Vec<Vec<CellData>>,
@@ -85,6 +203,7 @@ impl Pane {
         Pane {
             id,
             session,
+            outer: rect,
             rect,
             canvas: None,
             screen: Vec::new(),
@@ -93,12 +212,14 @@ impl Pane {
         }
     }
 
-    fn ensure_canvas(&mut self, font: &[u8], cjk: Option<&[u8]>, px: f32) {
+    fn ensure_canvas(&mut self, font: &Arc<Font>, px: f32) {
         let width = self.rect.width.max(1) as usize;
         let height = self.rect.height.max(1) as usize;
         match self.canvas.as_mut() {
             Some(canvas) => canvas.resize(width, height),
-            None => self.canvas = Some(Canvas::new(width, height, font, cjk, px)),
+            None => {
+                self.canvas = Some(Canvas::new_with_font(width, height, font.clone(), None, px))
+            }
         }
         if let Some(canvas) = self.canvas.as_ref() {
             self.session.resize(canvas.cols, canvas.rows);
@@ -244,19 +365,71 @@ pub(crate) enum Open {
 }
 
 struct LogDialog {
+    connection_index: usize,
     namespace: String,
     pod: String,
+    pods: Vec<logs::PodSummary>,
+    filter: String,
     error: Option<String>,
+    loading: bool,
+    list_rx: Option<std::sync::mpsc::Receiver<Result<Vec<logs::PodSummary>, String>>>,
 }
 
 impl LogDialog {
-    fn new() -> LogDialog {
+    fn new(connection_index: usize, namespace: String) -> LogDialog {
         LogDialog {
-            namespace: "default".into(),
+            connection_index,
+            namespace,
             pod: String::new(),
+            pods: Vec::new(),
+            filter: String::new(),
             error: None,
+            loading: false,
+            list_rx: None,
         }
     }
+}
+
+fn default_log_namespace(connection: &config::Connection) -> String {
+    config::kubeconfig_context_namespace(connection)
+        .1
+        .or_else(|| connection.file.namespace.clone())
+        .unwrap_or_else(|| "default".into())
+}
+
+/// A tab colour from connection.toml: `#rgb`/`#rrggbb` or a basic name.
+fn parse_color(spec: &str) -> Option<egui::Color32> {
+    let spec = spec.trim();
+    if let Some(hex) = spec.strip_prefix('#') {
+        let parse = |range: std::ops::Range<usize>| u8::from_str_radix(&hex[range], 16).ok();
+        return match hex.len() {
+            6 => Some(egui::Color32::from_rgb(
+                parse(0..2)?,
+                parse(2..4)?,
+                parse(4..6)?,
+            )),
+            3 => {
+                let r = parse(0..1)?;
+                let g = parse(1..2)?;
+                let b = parse(2..3)?;
+                Some(egui::Color32::from_rgb(r * 17, g * 17, b * 17))
+            }
+            _ => None,
+        };
+    }
+    let color = match spec.to_ascii_lowercase().as_str() {
+        "red" => egui::Color32::from_rgb(220, 80, 80),
+        "green" => egui::Color32::from_rgb(90, 190, 110),
+        "blue" => egui::Color32::from_rgb(90, 140, 230),
+        "yellow" => egui::Color32::from_rgb(230, 200, 90),
+        "orange" => egui::Color32::from_rgb(230, 150, 70),
+        "purple" | "magenta" => egui::Color32::from_rgb(180, 120, 220),
+        "cyan" => egui::Color32::from_rgb(90, 190, 200),
+        "gray" | "grey" => egui::Color32::from_rgb(140, 140, 150),
+        "white" => egui::Color32::from_rgb(230, 230, 230),
+        _ => return None,
+    };
+    Some(color)
 }
 
 struct ImportDialog {
@@ -264,6 +437,7 @@ struct ImportDialog {
     path: String,
     context: String,
     namespace: String,
+    kubectl: String,
     error: Option<String>,
 }
 
@@ -274,7 +448,28 @@ impl ImportDialog {
             path: String::new(),
             context: String::new(),
             namespace: String::new(),
+            kubectl: String::new(),
             error: None,
+        }
+    }
+}
+
+struct SettingsDialog {
+    version: String,
+    message: Option<String>,
+    error: Option<String>,
+    loading: bool,
+    rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+}
+
+impl SettingsDialog {
+    fn new() -> SettingsDialog {
+        SettingsDialog {
+            version: String::new(),
+            message: None,
+            error: None,
+            loading: false,
+            rx: None,
         }
     }
 }
@@ -332,14 +527,16 @@ pub(crate) struct WindowState {
     pub(crate) active: usize,
     pub(crate) next_frame: Instant,
     pub(crate) modifiers: ModifiersState,
+    /// The tab/pane structure changed and should be written to layout.toml.
+    pub(crate) layout_dirty: bool,
     surface: softbuffer::Surface<Arc<Window>, Arc<Window>>,
     egui_ctx: egui::Context,
     render: EguiSoftwareRender,
-    font: Arc<Vec<u8>>,
-    cjk: Option<Arc<Vec<u8>>>,
+    font: Arc<Font>,
     cell_w: usize,
     cell_h: usize,
     import: Option<ImportDialog>,
+    settings: Option<SettingsDialog>,
     logs: Option<LogDialog>,
     new_tab: bool,
     /// The drop happened in another window, so egui never saw the button release.
@@ -356,7 +553,7 @@ impl WindowState {
     pub(crate) fn new(
         window: Window,
         num_id: u64,
-        font: Arc<Vec<u8>>,
+        font: Arc<Font>,
         cjk: Option<Arc<Vec<u8>>>,
     ) -> Result<WindowState, String> {
         let window = Arc::new(window);
@@ -384,7 +581,7 @@ impl WindowState {
             None,
             None,
         );
-        let (cell_w, cell_h) = Canvas::cell_size(&font, FONT_SIZE);
+        let (cell_w, cell_h) = Canvas::cell_size_from_font(&font, FONT_SIZE);
         let mut state = WindowState {
             num_id,
             window,
@@ -393,14 +590,15 @@ impl WindowState {
             active: 0,
             next_frame: Instant::now(),
             modifiers: ModifiersState::empty(),
+            layout_dirty: false,
             surface,
             egui_ctx,
             render: EguiSoftwareRender::new(ColorFieldOrder::Bgra),
             font,
-            cjk,
             cell_w,
             cell_h,
             import: None,
+            settings: None,
             logs: None,
             new_tab: false,
             cancel_pointer: false,
@@ -453,6 +651,10 @@ impl WindowState {
         ((2.0 * self.window.scale_factor() as f32).round() as i32).max(1)
     }
 
+    fn status_px(&self) -> i32 {
+        ((STATUS_HEIGHT * self.window.scale_factor() as f32).round() as i32).max(0)
+    }
+
     /// The cell under a point inside a pane, clamped to the pane edges (dragging a
     /// selection past the edge keeps extending to the nearest cell).
     fn pane_cell(
@@ -475,9 +677,10 @@ impl WindowState {
     /// How many cells a whole-window tab starts with (one pane).
     pub(crate) fn grid_size(&self) -> (usize, usize) {
         let rect = self.content_rect();
+        let terminal_height = (rect.height - self.status_px()).max(1) as usize;
         (
             (rect.width as usize / self.cell_w.max(1)).max(8),
-            (rect.height as usize / self.cell_h.max(1)).max(2),
+            (terminal_height / self.cell_h.max(1)).max(2),
         )
     }
 
@@ -487,8 +690,8 @@ impl WindowState {
     pub(crate) fn update_layout(&mut self) {
         let content = self.content_rect();
         let gap = self.splitter_px();
+        let status_px = self.status_px();
         let font = self.font.clone();
-        let cjk = self.cjk.clone();
         let cell_w = self.cell_w.max(1);
         let cell_h = self.cell_h.max(1);
         let active = self.active;
@@ -498,20 +701,28 @@ impl WindowState {
                 let Some(pane) = tab.panes.iter_mut().find(|pane| pane.id == geometry.id) else {
                     continue;
                 };
-                if pane.rect != geometry.rect {
-                    pane.rect = geometry.rect;
+                let outer = geometry.rect;
+                let terminal = Rect {
+                    x: outer.x,
+                    y: outer.y + status_px,
+                    width: outer.width,
+                    height: (outer.height - status_px).max(1),
+                };
+                if pane.outer != outer {
+                    pane.outer = outer;
+                    pane.previous_screen = None;
+                    pane.dirty = true;
+                }
+                if pane.rect != terminal {
+                    pane.rect = terminal;
                     pane.previous_screen = None;
                     pane.dirty = true;
                 }
                 if tab_index == active {
-                    pane.ensure_canvas(
-                        &font,
-                        cjk.as_ref().map(|bytes| bytes.as_slice()),
-                        FONT_SIZE,
-                    );
+                    pane.ensure_canvas(&font, FONT_SIZE);
                 } else {
-                    let cols = (geometry.rect.width.max(0) as usize / cell_w).max(1);
-                    let rows = (geometry.rect.height.max(0) as usize / cell_h).max(1);
+                    let cols = (terminal.width.max(0) as usize / cell_w).max(1);
+                    let rows = (terminal.height.max(0) as usize / cell_h).max(1);
                     pane.session.resize(cols, rows);
                 }
             }
@@ -532,6 +743,61 @@ impl WindowState {
                 }
             }
         }
+        if let Some(dialog) = self.settings.as_mut() {
+            if let Some(rx) = dialog.rx.take() {
+                match rx.try_recv() {
+                    Ok(Ok(version)) => {
+                        dialog.loading = false;
+                        dialog.message = Some(format!("已安装 kubectl {version}"));
+                        dialog.error = None;
+                        active_got_output = true;
+                    }
+                    Ok(Err(error)) => {
+                        dialog.loading = false;
+                        dialog.error = Some(error);
+                        active_got_output = true;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        dialog.rx = Some(rx);
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        dialog.loading = false;
+                        dialog.error = Some("下载线程意外退出".into());
+                        active_got_output = true;
+                    }
+                }
+            }
+        }
+        if let Some(dialog) = self.logs.as_mut() {
+            if let Some(rx) = dialog.list_rx.take() {
+                match rx.try_recv() {
+                    Ok(Ok(pods)) => {
+                        dialog.pods = pods;
+                        dialog.loading = false;
+                        dialog.error = None;
+                        if dialog.pod.is_empty() {
+                            if let Some(first) = dialog.pods.first() {
+                                dialog.pod = first.name.clone();
+                            }
+                        }
+                        active_got_output = true;
+                    }
+                    Ok(Err(error)) => {
+                        dialog.error = Some(error);
+                        dialog.loading = false;
+                        active_got_output = true;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        dialog.list_rx = Some(rx);
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        dialog.loading = false;
+                        dialog.error = Some("pod 列表线程意外退出".into());
+                        active_got_output = true;
+                    }
+                }
+            }
+        }
         active_got_output
     }
 
@@ -542,10 +808,69 @@ impl WindowState {
         tab.mark_all_dirty();
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
+        self.layout_dirty = true;
         self.update_layout();
         self.refresh_title();
         self.next_frame = Instant::now();
         Ok(())
+    }
+
+    /// The saved tab/pane structure of this window (design D13).
+    pub(crate) fn saved_window(&self) -> config::SavedWindow {
+        config::SavedWindow {
+            tabs: self
+                .tabs
+                .iter()
+                .map(|tab| config::SavedTab {
+                    source: tab.source.to_saved(),
+                    layout: saved_node(&tab.layout),
+                })
+                .collect(),
+            active: self.active,
+        }
+    }
+
+    /// Rebuilds tabs from layout.toml, starting fresh sessions for every pane.
+    pub(crate) fn restore_tabs(
+        &mut self,
+        saved: &config::SavedWindow,
+        connections: &[config::Connection],
+    ) {
+        let (cols, rows) = self.grid_size();
+        for saved_tab in &saved.tabs {
+            let Some(source) = TabSource::from_saved(&saved_tab.source, connections) else {
+                eprintln!("kubeterm: saved tab refers to a missing connection");
+                continue;
+            };
+            let mut panes = Vec::new();
+            match restore_node(&saved_tab.layout, &source, cols, rows, &mut panes) {
+                Ok(layout) if !panes.is_empty() => {
+                    let identity = panes[0].session.identity.clone();
+                    let focused_pane = layout.any_pane().unwrap_or(panes[0].id);
+                    let tab_id = NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed);
+                    let mut tab = Tab {
+                        id: tab_id,
+                        identity,
+                        source,
+                        panes,
+                        layout,
+                        focused_pane,
+                    };
+                    tab.mark_all_dirty();
+                    self.tabs.push(tab);
+                }
+                Ok(_) => {}
+                Err(error) => eprintln!("kubeterm: could not restore a tab: {error}"),
+            }
+        }
+        if !self.tabs.is_empty() {
+            self.active = saved.active.min(self.tabs.len() - 1);
+        } else {
+            self.active = 0;
+        }
+        self.update_layout();
+        self.redraw_active();
+        self.refresh_title();
     }
 
     /// Opens a new tab: a configured connection, or a local shell when there is none.
@@ -565,6 +890,65 @@ impl WindowState {
         }
     }
 
+    /// Fetches the pod list for the log dialog in the background; `pump` picks the
+    /// result up and repaints the dialog.
+    fn start_log_list(&mut self, connection_index: usize, namespace: String) {
+        let connections = config::load_connections();
+        let Some(connection) = connections.get(connection_index).cloned() else {
+            if let Some(dialog) = self.logs.as_mut() {
+                dialog.connection_index = connection_index;
+                dialog.namespace = namespace;
+                dialog.pods.clear();
+                dialog.pod.clear();
+                dialog.error = Some("还没有任何连接，先导入 kubeconfig".into());
+                dialog.loading = false;
+                dialog.list_rx = None;
+            }
+            return;
+        };
+        let env = match config::derive_kubeconfig(&connection) {
+            Ok(path) => config::session_env(Some(&path)),
+            Err(error) => {
+                if let Some(dialog) = self.logs.as_mut() {
+                    dialog.connection_index = connection_index;
+                    dialog.namespace = namespace;
+                    dialog.pods.clear();
+                    dialog.pod.clear();
+                    dialog.error = Some(format!("无法生成临时 kubeconfig: {error}"));
+                    dialog.loading = false;
+                    dialog.list_rx = None;
+                }
+                return;
+            }
+        };
+        let kubectl = config::kubectl_for(connection.file.kubectl.as_deref());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ns = namespace.clone();
+        let _ = std::thread::Builder::new()
+            .name("kubeterm-pods".into())
+            .spawn(move || {
+                let result =
+                    logs::list_pods(&kubectl, &env, &ns).map_err(|error| error.to_string());
+                let _ = tx.send(result);
+            });
+        if let Some(dialog) = self.logs.as_mut() {
+            dialog.connection_index = connection_index;
+            dialog.namespace = namespace;
+            dialog.pods.clear();
+            dialog.pod.clear();
+            dialog.error = None;
+            dialog.loading = true;
+            dialog.list_rx = Some(rx);
+        }
+    }
+
+    /// Opens a connection requested by another launch (single-instance pipe).
+    pub(crate) fn open_connection(&mut self, connection: config::Connection) {
+        if let Err(error) = self.open_source(TabSource::Connection(connection)) {
+            eprintln!("kubeterm: could not open connection: {error}");
+        }
+    }
+
     /// What a brand-new window starts with: the first configured connection, or a
     /// local shell.
     pub(crate) fn open_first_tab(&mut self) {
@@ -575,6 +959,7 @@ impl WindowState {
                     tab.mark_all_dirty();
                     self.tabs.push(tab);
                     self.active = 0;
+                    self.layout_dirty = true;
                 }
                 Err(error) => {
                     eprintln!("kubeterm: could not open {}: {error}", first.file.name);
@@ -594,6 +979,7 @@ impl WindowState {
         tab.mark_all_dirty();
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
+        self.layout_dirty = true;
     }
 
     /// Removes a tab by its stable id, keeping `active` on a valid tab.
@@ -601,6 +987,7 @@ impl WindowState {
         let index = self.tabs.iter().position(|tab| tab.id == tab_id)?;
         let tab = self.tabs.remove(index);
         self.active = active_after_removal(self.active, index, self.tabs.len());
+        self.layout_dirty = true;
         Some(tab)
     }
 
@@ -625,6 +1012,7 @@ impl WindowState {
         };
         match result {
             Ok(()) => {
+                self.layout_dirty = true;
                 self.update_layout();
                 self.next_frame = Instant::now();
             }
@@ -648,6 +1036,7 @@ impl WindowState {
             self.close_active();
             return;
         }
+        self.layout_dirty = true;
         self.update_layout();
         self.next_frame = Instant::now();
     }
@@ -729,9 +1118,24 @@ impl WindowState {
                 }
             }
             let (row, col) = Self::pane_cell(pane.rect, point, cell_w, cell_h, rows, cols);
-            (pane_id, pane.session.terminal.point_at(row, col), row, col)
+            (
+                pane_id,
+                pane.session.terminal.point_at(row, col),
+                row,
+                col,
+                pane.rect.contains(point),
+            )
         };
-        let (pane_id, anchor, row, col) = prepared;
+        let (pane_id, anchor, row, col, in_terminal) = prepared;
+        if !in_terminal {
+            // Clicking the status bar only focuses the pane; no text selection.
+            if let Some(tab) = self.tabs.get_mut(active) {
+                tab.set_focus(pane_id);
+            }
+            self.last_click = None;
+            self.next_frame = Instant::now();
+            return;
+        }
         let count = match self.last_click {
             Some((when, last, count))
                 if when.elapsed() <= Duration::from_millis(500)
@@ -809,6 +1213,9 @@ impl WindowState {
     }
 
     pub(crate) fn mouse_released(&mut self) {
+        if matches!(self.drag, Some(PointerDrag::Split(_))) {
+            self.layout_dirty = true;
+        }
         self.drag = None;
     }
 
@@ -899,11 +1306,13 @@ impl WindowState {
     }
 
     pub(crate) fn end_pointer_drag(&mut self) {
+        if matches!(self.drag, Some(PointerDrag::Split(_))) {
+            self.layout_dirty = true;
+        }
         self.drag = None;
     }
 
-    /// Mouse wheel over the terminal scrolls the focused pane.
-    pub(crate) fn scroll_focused(&mut self, lines: isize) {
+    fn scroll_focused_pane(&mut self, lines: isize) {
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return;
         };
@@ -911,6 +1320,32 @@ impl WindowState {
             pane.session.scroll(lines);
             pane.dirty = true;
             self.next_frame = Instant::now();
+        }
+    }
+
+    /// Mouse wheel over the terminal scrolls the pane under the pointer, falling
+    /// back to the focused pane when the pointer is outside every pane.
+    pub(crate) fn scroll_at_pointer(&mut self, lines: isize) {
+        let active = self.active;
+        let content = self.content_rect();
+        let gap = self.splitter_px();
+        let Some(tab) = self.tabs.get(active) else {
+            return;
+        };
+        let under_pointer = self.cursor.and_then(|(x, y)| {
+            let point = Point {
+                x: x.round() as i32,
+                y: y.round() as i32,
+            };
+            layout::compute(&tab.layout, content, gap).pane_at(point)
+        });
+        let target = under_pointer.unwrap_or(tab.focused_pane);
+        if let Some(tab) = self.tabs.get_mut(active) {
+            if let Some(pane) = tab.panes.iter_mut().find(|pane| pane.id == target) {
+                pane.session.scroll(lines);
+                pane.dirty = true;
+                self.next_frame = Instant::now();
+            }
         }
     }
 
@@ -924,6 +1359,29 @@ impl WindowState {
         let gap = self.splitter_px();
         let scrollbar_width = self.scrollbar_width();
         let scrollbar_margin = self.scrollbar_margin();
+        let status_px = self.status_px();
+        let ui_scale = self.window.scale_factor() as f32;
+        let status_bars: Vec<(u64, egui::Pos2, f32, String)> = match self.tabs.get(self.active) {
+            Some(tab) => {
+                let info = layout::compute(&tab.layout, content, gap);
+                let text = tab.identity.status_line();
+                info.panes
+                    .iter()
+                    .map(|geometry| {
+                        (
+                            geometry.id,
+                            egui::pos2(
+                                geometry.rect.x as f32 / ui_scale,
+                                geometry.rect.y as f32 / ui_scale,
+                            ),
+                            geometry.rect.width as f32 / ui_scale,
+                            text.clone(),
+                        )
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
         let size = self.window.inner_size();
         let width =
             std::num::NonZeroU32::new(size.width).unwrap_or(std::num::NonZeroU32::new(1).unwrap());
@@ -945,10 +1403,16 @@ impl WindowState {
             // window never received the release. Clear egui pointer state.
             raw_input.events.push(egui::Event::PointerGone);
         }
-        let titles: Vec<(u64, String)> = self
+        let titles: Vec<(u64, String, Option<egui::Color32>)> = self
             .tabs
             .iter()
-            .map(|tab| (tab.id, tab.identity.name.clone()))
+            .map(|tab| {
+                (
+                    tab.id,
+                    tab.identity.tab_label(),
+                    tab.identity.color.as_deref().and_then(parse_color),
+                )
+            })
             .collect();
         let active = self.active;
         let mut switched: Option<usize> = None;
@@ -956,15 +1420,20 @@ impl WindowState {
         let mut drag_start: Option<(u64, String, (f32, f32))> = None;
         let mut close_tab: Option<usize> = None;
         let mut open_import = false;
+        let mut open_settings = false;
         let mut open_logs = false;
         let mut open_new_tab = false;
+        let mut settings_download: Option<String> = None;
+        let mut settings_set_default: Option<String> = None;
         let mut new_tab_choice: Option<Option<usize>> = None;
         let connections = config::load_connections();
         let mut log_dialog = self.logs.take();
-        let mut log_submit: Option<(String, String)> = None;
+        let mut log_submit: Option<(usize, String, String)> = None;
+        let mut log_reload: Option<(usize, String)> = None;
         let mut log_cancel = false;
         let mut import_dialog = self.import.take();
-        let mut import_submit: Option<(String, String, String, String)> = None;
+        let mut settings_dialog = self.settings.take();
+        let mut import_submit: Option<(String, String, String, String, String)> = None;
         let mut import_cancel = false;
         let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
             egui::Area::new(egui::Id::new("tab-bar"))
@@ -972,11 +1441,18 @@ impl WindowState {
                 .show(ui.ctx(), |ui| {
                     ui.set_min_size(egui::vec2(ui.available_width(), BAR_HEIGHT));
                     ui.horizontal(|ui| {
-                        for (index, (tab_id, title)) in titles.iter().enumerate() {
+                        for (index, (tab_id, title, color)) in titles.iter().enumerate() {
                             let label = egui::Button::new(title.as_str())
                                 .selected(index == active)
                                 .sense(egui::Sense::click_and_drag());
                             let response = ui.add(label);
+                            if let Some(color) = color {
+                                let bar = egui::Rect::from_min_size(
+                                    response.rect.min + egui::vec2(1.0, 2.0),
+                                    egui::vec2(4.0, (response.rect.height() - 4.0).max(0.0)),
+                                );
+                                ui.painter().rect_filled(bar, 0.0, *color);
+                            }
                             if response.clicked() {
                                 switched = Some(index);
                             }
@@ -1000,8 +1476,27 @@ impl WindowState {
                         if ui.button("日志").clicked() {
                             open_logs = true;
                         }
+                        if ui.button("设置").clicked() {
+                            open_settings = true;
+                        }
                     });
                 });
+            for (pane_id, pos, width, text) in status_bars.iter() {
+                egui::Area::new(egui::Id::new(("pane-status", *pane_id)))
+                    .fixed_pos(*pos)
+                    .interactable(false)
+                    .show(ui.ctx(), |ui| {
+                        ui.set_width(*width);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(text.as_str())
+                                    .size(11.0)
+                                    .color(egui::Color32::from_rgb(165, 175, 190)),
+                            )
+                            .truncate(),
+                        );
+                    });
+            }
             if self.new_tab {
                 egui::Window::new("新建标签")
                     .collapsible(false)
@@ -1010,7 +1505,7 @@ impl WindowState {
                             new_tab_choice = Some(None);
                         }
                         for (index, connection) in connections.iter().enumerate() {
-                            let label = match connection.file.namespace.as_deref() {
+                            let label = match config::kubeconfig_context_namespace(connection).1 {
                                 Some(namespace) => {
                                     format!("{} · {namespace}", connection.file.name)
                                 }
@@ -1028,17 +1523,96 @@ impl WindowState {
             if let Some(dialog) = log_dialog.as_mut() {
                 egui::Window::new("日志面板")
                     .collapsible(false)
+                    .default_width(380.0)
                     .show(ui.ctx(), |ui| {
+                        ui.label("连接");
+                        ui.horizontal_wrapped(|ui| {
+                            for (index, connection) in connections.iter().enumerate() {
+                                let previous = dialog.connection_index;
+                                let clicked = ui
+                                    .selectable_value(
+                                        &mut dialog.connection_index,
+                                        index,
+                                        connection.file.name.as_str(),
+                                    )
+                                    .clicked();
+                                if clicked && dialog.connection_index != previous {
+                                    dialog.namespace = default_log_namespace(connection);
+                                    dialog.pods.clear();
+                                    dialog.pod.clear();
+                                    dialog.error = None;
+                                    log_reload =
+                                        Some((dialog.connection_index, dialog.namespace.clone()));
+                                }
+                            }
+                        });
+                        if connections.is_empty() {
+                            ui.label("还没有连接，先用「导入」加入一个 kubeconfig");
+                        }
                         ui.label("namespace");
-                        ui.text_edit_singleline(&mut dialog.namespace);
+                        ui.horizontal(|ui| {
+                            ui.text_edit_singleline(&mut dialog.namespace);
+                            if ui.button("加载 pods").clicked() {
+                                log_reload = Some((
+                                    dialog.connection_index,
+                                    dialog.namespace.trim().to_string(),
+                                ));
+                            }
+                        });
                         ui.label("pod（跟随它的 workload selector，重建后继续）");
-                        ui.text_edit_singleline(&mut dialog.pod);
+                        if dialog.loading {
+                            ui.label("正在加载 pod 列表…");
+                        } else if dialog.pods.is_empty() {
+                            ui.label("没有 pod（选择连接和 namespace 后点「加载 pods」）");
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.label("过滤");
+                                ui.text_edit_singleline(&mut dialog.filter);
+                            });
+                            let filter = dialog.filter.to_ascii_lowercase();
+                            let matching: Vec<&logs::PodSummary> = dialog
+                                .pods
+                                .iter()
+                                .filter(|pod| {
+                                    filter.is_empty()
+                                        || pod.name.to_ascii_lowercase().contains(&filter)
+                                })
+                                .collect();
+                            if matching.is_empty() {
+                                ui.label("没有匹配的 pod");
+                            } else {
+                                egui::ScrollArea::vertical()
+                                    .max_height(180.0)
+                                    .show(ui, |ui| {
+                                        for pod in matching {
+                                            let label = if pod.phase.is_empty() {
+                                                pod.name.clone()
+                                            } else {
+                                                format!("{} ({})", pod.name, pod.phase)
+                                            };
+                                            ui.selectable_value(
+                                                &mut dialog.pod,
+                                                pod.name.clone(),
+                                                label,
+                                            );
+                                        }
+                                    });
+                            }
+                        }
                         if let Some(error) = &dialog.error {
                             ui.colored_label(egui::Color32::from_rgb(240, 110, 110), error);
                         }
                         ui.horizontal(|ui| {
-                            if ui.button("打开").clicked() {
-                                log_submit = Some((dialog.namespace.clone(), dialog.pod.clone()));
+                            let can_open = !dialog.pod.trim().is_empty() && !dialog.loading;
+                            if ui
+                                .add_enabled(can_open, egui::Button::new("打开"))
+                                .clicked()
+                            {
+                                log_submit = Some((
+                                    dialog.connection_index,
+                                    dialog.namespace.clone(),
+                                    dialog.pod.clone(),
+                                ));
                             }
                             if ui.button("取消").clicked() {
                                 log_cancel = true;
@@ -1058,6 +1632,8 @@ impl WindowState {
                         ui.text_edit_singleline(&mut dialog.context);
                         ui.label("namespace（留空 = kubeconfig 自带）");
                         ui.text_edit_singleline(&mut dialog.namespace);
+                        ui.label("kubectl 版本（留空 = 全局默认，如 1.34）");
+                        ui.text_edit_singleline(&mut dialog.kubectl);
                         if let Some(error) = &dialog.error {
                             ui.colored_label(egui::Color32::from_rgb(240, 110, 110), error);
                         }
@@ -1068,12 +1644,64 @@ impl WindowState {
                                     dialog.path.clone(),
                                     dialog.context.clone(),
                                     dialog.namespace.clone(),
+                                    dialog.kubectl.clone(),
                                 ));
                             }
                             if ui.button("取消").clicked() {
                                 import_cancel = true;
                             }
                         });
+                    });
+            }
+            if let Some(dialog) = settings_dialog.as_mut() {
+                egui::Window::new("设置")
+                    .collapsible(false)
+                    .default_width(380.0)
+                    .show(ui.ctx(), |ui| {
+                        ui.label("已安装的 kubectl（bin/kubectl/<version>/kubectl.exe）");
+                        let current = config::load_config()
+                            .default_kubectl
+                            .unwrap_or_else(|| "最新已安装".into());
+                        ui.label(format!("当前默认：{current}"));
+                        let installed = config::kubectl_versions();
+                        if installed.is_empty() {
+                            ui.label("还没有已安装的 kubectl");
+                        }
+                        for version in &installed {
+                            ui.horizontal(|ui| {
+                                ui.label(version);
+                                if ui.button("设为默认").clicked() {
+                                    settings_set_default = Some(version.clone());
+                                }
+                            });
+                        }
+                        ui.label("下载新版本（例如 1.34.2）");
+                        ui.horizontal(|ui| {
+                            ui.text_edit_singleline(&mut dialog.version);
+                            let can_download = !dialog.loading && !dialog.version.trim().is_empty();
+                            if ui
+                                .add_enabled(
+                                    can_download,
+                                    egui::Button::new(if dialog.loading {
+                                        "下载中…"
+                                    } else {
+                                        "下载"
+                                    }),
+                                )
+                                .clicked()
+                            {
+                                settings_download = Some(dialog.version.trim().to_string());
+                            }
+                        });
+                        if let Some(message) = &dialog.message {
+                            ui.colored_label(egui::Color32::from_rgb(130, 210, 140), message);
+                        }
+                        if let Some(error) = &dialog.error {
+                            ui.colored_label(egui::Color32::from_rgb(240, 110, 110), error);
+                        }
+                        ui.label(
+                            "下载镜像在 config.toml 的 kubectl_mirror 配置，默认 https://dl.k8s.io",
+                        );
                     });
             }
             if let Some(ghost) = ghost.as_ref() {
@@ -1107,11 +1735,20 @@ impl WindowState {
         // Terminal panes first, then dividers, scrollbars and the focus outline, then
         // egui on top.
         let mut divider_rects: Vec<Rect> = Vec::new();
+        let mut status_rects: Vec<Rect> = Vec::new();
         let mut scrollbar_rects: Vec<(Rect, Rect)> = Vec::new();
         let mut focused_rect: Option<Rect> = None;
         if let Some(tab) = self.tabs.get_mut(self.active) {
             let info = layout::compute(&tab.layout, content, gap);
             for pane in tab.panes.iter_mut() {
+                if status_px > 0 {
+                    status_rects.push(Rect {
+                        x: pane.outer.x,
+                        y: pane.outer.y,
+                        width: pane.outer.width,
+                        height: status_px.min(pane.outer.height),
+                    });
+                }
                 if pane.dirty {
                     pane.redraw(pane.id == tab.focused_pane);
                 }
@@ -1135,6 +1772,9 @@ impl WindowState {
                 divider_rects.push(divider.rect);
             }
             focused_rect = info.pane(tab.focused_pane);
+        }
+        for rect in status_rects {
+            fill_rect(bytes, w, h, rect, [20, 22, 28, 255]);
         }
         for rect in divider_rects {
             fill_rect(bytes, w, h, rect, [40, 44, 52, 255]);
@@ -1177,9 +1817,20 @@ impl WindowState {
             self.import = import_dialog;
         }
         if open_logs {
-            self.logs = Some(LogDialog::new());
+            let connections = config::load_connections();
+            let namespace = connections
+                .first()
+                .map(default_log_namespace)
+                .unwrap_or_else(|| "default".into());
+            self.logs = Some(LogDialog::new(0, namespace.clone()));
+            self.start_log_list(0, namespace);
+            urgent = true;
         } else {
             self.logs = log_dialog;
+        }
+        if let Some((connection_index, namespace)) = log_reload {
+            self.start_log_list(connection_index, namespace);
+            urgent = true;
         }
         if open_new_tab {
             self.new_tab = true;
@@ -1192,19 +1843,62 @@ impl WindowState {
                 None => self.open_tab(Open::Local),
             }
         }
+        if open_settings {
+            self.settings = Some(SettingsDialog::new());
+            urgent = true;
+        } else {
+            self.settings = settings_dialog;
+        }
+        if let Some(version) = settings_download {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let requested = version.clone();
+            let _ = std::thread::Builder::new()
+                .name("kubeterm-kubectl".into())
+                .spawn(move || {
+                    let result = config::install_kubectl(&requested)
+                        .map(|_| config::normalize_kubectl_version(&requested))
+                        .map_err(|error| error.to_string());
+                    let _ = tx.send(result);
+                });
+            if let Some(dialog) = self.settings.as_mut() {
+                dialog.loading = true;
+                dialog.message = None;
+                dialog.error = None;
+                dialog.rx = Some(rx);
+            }
+            urgent = true;
+        }
+        if let Some(version) = settings_set_default {
+            let mut file = config::load_config();
+            file.default_kubectl = Some(version.clone());
+            let outcome = config::save_config(&file);
+            if let Some(dialog) = self.settings.as_mut() {
+                match outcome {
+                    Ok(()) => {
+                        dialog.message = Some(format!("默认 kubectl 已设为 {version}"));
+                        dialog.error = None;
+                    }
+                    Err(error) => dialog.error = Some(format!("保存 config.toml 失败: {error}")),
+                }
+            }
+            urgent = true;
+        }
         if log_cancel {
             self.logs = None;
         }
-        if let Some((namespace, pod)) = log_submit {
+        if let Some((connection_index, namespace, pod)) = log_submit {
             let connections = config::load_connections();
-            let Some(connection) = connections.first() else {
+            let Some(connection) = connections.get(connection_index) else {
                 self.logs = Some(LogDialog {
+                    connection_index,
+                    namespace,
+                    pod,
+                    pods: Vec::new(),
+                    filter: String::new(),
                     error: Some("还没有任何连接，先导入 kubeconfig".into()),
-                    ..LogDialog::new()
+                    loading: false,
+                    list_rx: None,
                 });
-                if let Some(dialog) = self.logs.as_mut() {
-                    dialog.pod = pod;
-                }
                 self.next_frame = Instant::now();
                 return None;
             };
@@ -1220,9 +1914,14 @@ impl WindowState {
                 }
                 Err(error) => {
                     self.logs = Some(LogDialog {
-                        error: Some(format!("打开日志失败: {error}")),
+                        connection_index,
                         namespace,
                         pod,
+                        pods: Vec::new(),
+                        filter: String::new(),
+                        error: Some(format!("打开日志失败: {error}")),
+                        loading: false,
+                        list_rx: None,
                     });
                 }
             }
@@ -1230,15 +1929,16 @@ impl WindowState {
         if import_cancel {
             self.import = None;
         }
-        if let Some((name, path, context, namespace)) = import_submit {
+        if let Some((name, path, context, namespace, kubectl)) = import_submit {
             let context = (!context.trim().is_empty()).then(|| context.trim().to_string());
             let namespace = (!namespace.trim().is_empty()).then(|| namespace.trim().to_string());
+            let kubectl = (!kubectl.trim().is_empty()).then(|| kubectl.trim().to_string());
             match config::import_kubeconfig(
                 &name,
                 std::path::Path::new(&path),
                 context.as_deref(),
                 namespace.as_deref(),
-                None,
+                kubectl.as_deref(),
             ) {
                 Ok(connection) => {
                     let source = TabSource::Connection(connection);
@@ -1273,6 +1973,7 @@ impl WindowState {
                 if self.tabs.is_empty() {
                     self.open_tab(Open::Local);
                 }
+                self.layout_dirty = true;
                 self.update_layout();
                 self.refresh_title();
                 urgent = true;
@@ -1330,6 +2031,7 @@ impl WindowState {
         if self.tabs.is_empty() {
             self.open_tab(Open::Local);
         }
+        self.layout_dirty = true;
         self.update_layout();
         self.redraw_active();
         self.refresh_title();
@@ -1445,6 +2147,25 @@ impl WindowState {
                 _ => {}
             }
         }
+        if shift && !ctrl && !self.modifiers.alt_key() {
+            let page = self
+                .tabs
+                .get(self.active)
+                .and_then(|tab| tab.panes.iter().find(|pane| pane.id == tab.focused_pane))
+                .map(|pane| pane.session.terminal.rows().max(1) as isize)
+                .unwrap_or(1);
+            match event.logical_key {
+                Key::Named(NamedKey::PageUp) => {
+                    self.scroll_focused_pane(page);
+                    return;
+                }
+                Key::Named(NamedKey::PageDown) => {
+                    self.scroll_focused_pane(-page);
+                    return;
+                }
+                _ => {}
+            }
+        }
         if ctrl && matches!(event.logical_key, Key::Named(NamedKey::Tab)) {
             if !self.tabs.is_empty() {
                 self.active = (self.active + 1) % self.tabs.len();
@@ -1453,33 +2174,7 @@ impl WindowState {
             }
             return;
         }
-        let bytes: Option<Vec<u8>> = match &event.logical_key {
-            Key::Named(NamedKey::Enter) => Some(b"\r".to_vec()),
-            Key::Named(NamedKey::Backspace) => Some(vec![0x7f]),
-            // Space arrives as a named key, not a character: without this the
-            // terminal dropped every space the user typed.
-            Key::Named(NamedKey::Space) => Some(b" ".to_vec()),
-            Key::Named(NamedKey::Tab) => Some(b"\t".to_vec()),
-            Key::Named(NamedKey::Escape) => Some(vec![0x1b]),
-            Key::Named(NamedKey::ArrowUp) => Some(b"\x1b[A".to_vec()),
-            Key::Named(NamedKey::ArrowDown) => Some(b"\x1b[B".to_vec()),
-            Key::Named(NamedKey::ArrowRight) => Some(b"\x1b[C".to_vec()),
-            Key::Named(NamedKey::ArrowLeft) => Some(b"\x1b[D".to_vec()),
-            Key::Named(NamedKey::Home) => Some(b"\x1b[H".to_vec()),
-            Key::Named(NamedKey::End) => Some(b"\x1b[F".to_vec()),
-            Key::Named(NamedKey::PageUp) => Some(b"\x1b[5~".to_vec()),
-            Key::Named(NamedKey::PageDown) => Some(b"\x1b[6~".to_vec()),
-            Key::Named(NamedKey::Delete) => Some(b"\x1b[3~".to_vec()),
-            Key::Character(text) if ctrl => {
-                // Ctrl+letter: the byte is the control character.
-                match text.chars().next() {
-                    Some(ch) => Some(vec![(ch.to_ascii_uppercase() as u8) & 0x1f]),
-                    None => None,
-                }
-            }
-            Key::Character(text) => Some(text.as_bytes().to_vec()),
-            _ => None,
-        };
+        let bytes = encode_key(&event.logical_key, ctrl, shift, self.modifiers.alt_key());
         if let Some(bytes) = bytes {
             let wrote = match self.tabs.get_mut(self.active) {
                 Some(tab) => match tab.focused_pane_mut() {
@@ -1495,6 +2190,103 @@ impl WindowState {
                 self.next_frame = Instant::now();
             }
         }
+    }
+}
+
+/// Encodes a key press as the bytes a terminal expects (xterm-style sequences).
+/// App-level Ctrl+Shift chords are handled before this is called.
+fn encode_key(key: &Key, ctrl: bool, shift: bool, alt: bool) -> Option<Vec<u8>> {
+    let modifier = 1 + u32::from(shift) + 2 * u32::from(alt) + 4 * u32::from(ctrl);
+    let csi = |base: &str, final_byte: char| -> Vec<u8> {
+        if modifier == 1 {
+            format!("\x1b[{base}{final_byte}").into_bytes()
+        } else {
+            let base = if base.is_empty() { "1" } else { base };
+            format!("\x1b[{base};{modifier}{final_byte}").into_bytes()
+        }
+    };
+    let tilde = |number: u32| -> Vec<u8> {
+        if modifier == 1 {
+            format!("\x1b[{number}~").into_bytes()
+        } else {
+            format!("\x1b[{number};{modifier}~").into_bytes()
+        }
+    };
+    let with_alt = |bytes: Vec<u8>| -> Vec<u8> {
+        if alt {
+            let mut prefixed = vec![0x1b];
+            prefixed.extend_from_slice(&bytes);
+            prefixed
+        } else {
+            bytes
+        }
+    };
+    match key {
+        Key::Named(NamedKey::Enter) => Some(b"\r".to_vec()),
+        Key::Named(NamedKey::Backspace) => Some(if ctrl { vec![0x08] } else { vec![0x7f] }),
+        // Space arrives as a named key, not a character: without this the
+        // terminal dropped every space the user typed.
+        Key::Named(NamedKey::Space) => Some(if ctrl {
+            vec![0x00]
+        } else {
+            with_alt(b" ".to_vec())
+        }),
+        Key::Named(NamedKey::Tab) => Some(if shift {
+            b"\x1b[Z".to_vec()
+        } else {
+            b"\t".to_vec()
+        }),
+        Key::Named(NamedKey::Escape) => Some(vec![0x1b]),
+        Key::Named(NamedKey::Insert) => Some(tilde(2)),
+        Key::Named(NamedKey::Delete) => Some(tilde(3)),
+        Key::Named(NamedKey::PageUp) => Some(tilde(5)),
+        Key::Named(NamedKey::PageDown) => Some(tilde(6)),
+        Key::Named(NamedKey::ArrowUp) => Some(csi("", 'A')),
+        Key::Named(NamedKey::ArrowDown) => Some(csi("", 'B')),
+        Key::Named(NamedKey::ArrowRight) => Some(csi("", 'C')),
+        Key::Named(NamedKey::ArrowLeft) => Some(csi("", 'D')),
+        Key::Named(NamedKey::Home) => Some(csi("", 'H')),
+        Key::Named(NamedKey::End) => Some(csi("", 'F')),
+        Key::Named(NamedKey::F1) => Some(if modifier == 1 {
+            b"\x1bOP".to_vec()
+        } else {
+            csi("1", 'P')
+        }),
+        Key::Named(NamedKey::F2) => Some(if modifier == 1 {
+            b"\x1bOQ".to_vec()
+        } else {
+            csi("1", 'Q')
+        }),
+        Key::Named(NamedKey::F3) => Some(if modifier == 1 {
+            b"\x1bOR".to_vec()
+        } else {
+            csi("1", 'R')
+        }),
+        Key::Named(NamedKey::F4) => Some(if modifier == 1 {
+            b"\x1bOS".to_vec()
+        } else {
+            csi("1", 'S')
+        }),
+        Key::Named(NamedKey::F5) => Some(tilde(15)),
+        Key::Named(NamedKey::F6) => Some(tilde(17)),
+        Key::Named(NamedKey::F7) => Some(tilde(18)),
+        Key::Named(NamedKey::F8) => Some(tilde(19)),
+        Key::Named(NamedKey::F9) => Some(tilde(20)),
+        Key::Named(NamedKey::F10) => Some(tilde(21)),
+        Key::Named(NamedKey::F11) => Some(tilde(23)),
+        Key::Named(NamedKey::F12) => Some(tilde(24)),
+        Key::Character(text) if ctrl => {
+            // Ctrl+letter: the byte is the control character.
+            match text.chars().next() {
+                Some(ch) => {
+                    let byte = (ch.to_ascii_uppercase() as u8) & 0x1f;
+                    Some(with_alt(vec![byte]))
+                }
+                None => None,
+            }
+        }
+        Key::Character(text) => Some(with_alt(text.as_bytes().to_vec())),
+        _ => None,
     }
 }
 
@@ -1611,6 +2403,96 @@ fn active_after_removal(active: usize, removed: usize, remaining: usize) -> usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_node_keeps_the_split_shape_and_ratio() {
+        let layout = Layout::split(
+            1,
+            Orientation::Horizontal,
+            0.25,
+            Layout::leaf(1),
+            Layout::split(
+                2,
+                Orientation::Vertical,
+                0.5,
+                Layout::leaf(2),
+                Layout::leaf(3),
+            ),
+        );
+        match saved_node(&layout) {
+            config::SavedNode::Split {
+                orientation,
+                ratio,
+                first,
+                second,
+            } => {
+                assert_eq!(orientation, "horizontal");
+                assert!((ratio - 0.25).abs() < 1e-6);
+                assert_eq!(*first, config::SavedNode::Leaf);
+                match *second {
+                    config::SavedNode::Split {
+                        orientation, ratio, ..
+                    } => {
+                        assert_eq!(orientation, "vertical");
+                        assert!((ratio - 0.5).abs() < 1e-6);
+                    }
+                    _ => panic!("expected a nested split"),
+                }
+            }
+            _ => panic!("expected a split"),
+        }
+    }
+
+    #[test]
+    fn function_keys_shift_tab_insert_and_modifiers_encode_as_xterm() {
+        assert_eq!(
+            encode_key(&Key::Named(NamedKey::F1), false, false, false),
+            Some(b"\x1bOP".to_vec())
+        );
+        assert_eq!(
+            encode_key(&Key::Named(NamedKey::F5), false, false, false),
+            Some(b"\x1b[15~".to_vec())
+        );
+        assert_eq!(
+            encode_key(&Key::Named(NamedKey::F12), false, false, false),
+            Some(b"\x1b[24~".to_vec())
+        );
+        assert_eq!(
+            encode_key(&Key::Named(NamedKey::Tab), false, true, false),
+            Some(b"\x1b[Z".to_vec())
+        );
+        assert_eq!(
+            encode_key(&Key::Named(NamedKey::Insert), false, false, false),
+            Some(b"\x1b[2~".to_vec())
+        );
+        assert_eq!(
+            encode_key(&Key::Named(NamedKey::ArrowLeft), true, false, false),
+            Some(b"\x1b[1;5D".to_vec())
+        );
+        assert_eq!(
+            encode_key(&Key::Character("x".into()), false, false, true),
+            Some(b"\x1bx".to_vec())
+        );
+        assert_eq!(
+            encode_key(&Key::Character("c".into()), true, false, false),
+            Some(vec![0x03])
+        );
+    }
+
+    #[test]
+    fn tab_colour_specs_parse_hex_and_names() {
+        assert_eq!(
+            parse_color("#ff0000"),
+            Some(egui::Color32::from_rgb(255, 0, 0))
+        );
+        assert_eq!(
+            parse_color("#0f0"),
+            Some(egui::Color32::from_rgb(0, 255, 0))
+        );
+        assert!(parse_color("blue").is_some());
+        assert!(parse_color("not-a-colour").is_none());
+        assert!(parse_color("#12345").is_none());
+    }
 
     #[test]
     fn removing_a_tab_before_the_active_one_keeps_the_same_session() {

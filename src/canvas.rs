@@ -6,6 +6,7 @@
 //! window buffer as one copy. A wide (CJK) cell owns two columns.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
@@ -17,8 +18,8 @@ const BG: [u8; 4] = [12, 12, 14, 255];
 const FG: [u8; 3] = [210, 210, 210];
 
 pub struct Canvas {
-    font: Font,
-    cjk: Option<Font>,
+    font: Arc<Font>,
+    cjk: Option<Arc<Font>>,
     px: f32,
     pub cell_w: usize,
     pub cell_h: usize,
@@ -32,9 +33,14 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    /// The cell size `new` will use for a pane: the advance of M and the line height.
-    pub fn cell_size(font: &[u8], px: f32) -> (usize, usize) {
-        let font = Font::from_bytes(font, FontSettings::default()).expect("embedded font");
+    /// Parses a terminal font once; windows/panes can share the result through an
+    /// `Arc` instead of re-parsing a multi-megabyte CJK font per pane.
+    pub fn parse_font(bytes: &[u8]) -> Option<Font> {
+        Font::from_bytes(bytes, FontSettings::default()).ok()
+    }
+
+    /// The cell size for a parsed font: the advance of M and the line height.
+    pub fn cell_size_from_font(font: &Font, px: f32) -> (usize, usize) {
         let advance = font.metrics('M', px).advance_width.max(1.0);
         let line = font
             .horizontal_line_metrics(px)
@@ -50,8 +56,15 @@ impl Canvas {
         )
     }
 
-    pub fn new(width: usize, height: usize, font: &[u8], cjk: Option<&[u8]>, px: f32) -> Canvas {
+    /// The cell size `new` will use for a pane: the advance of M and the line height.
+    pub fn cell_size(font: &[u8], px: f32) -> (usize, usize) {
         let font = Font::from_bytes(font, FontSettings::default()).expect("embedded font");
+        Self::cell_size_from_font(&font, px)
+    }
+
+    pub fn new(width: usize, height: usize, font: &[u8], cjk: Option<&[u8]>, px: f32) -> Canvas {
+        let font =
+            Arc::new(Font::from_bytes(font, FontSettings::default()).expect("embedded font"));
         let cjk = cjk.and_then(|bytes| {
             Font::from_bytes(
                 bytes,
@@ -61,25 +74,30 @@ impl Canvas {
                 },
             )
             .ok()
+            .map(Arc::new)
         });
-        let advance = font.metrics('M', px).advance_width.max(1.0);
-        let cell_w = advance.round() as usize;
-        let line = font
+        Self::new_with_font(width, height, font, cjk, px)
+    }
+
+    pub fn new_with_font(
+        width: usize,
+        height: usize,
+        font: Arc<Font>,
+        cjk: Option<Arc<Font>>,
+        px: f32,
+    ) -> Canvas {
+        let (cell_w, cell_h) = Self::cell_size_from_font(&font, px);
+        let ascent = font
             .horizontal_line_metrics(px)
-            .unwrap_or(fontdue::LineMetrics {
-                ascent: px,
-                descent: -px * 0.2,
-                line_gap: 0.0,
-                new_line_size: px * 1.2,
-            });
-        let cell_h = (line.ascent - line.descent + line.line_gap).ceil() as usize;
+            .map(|line| line.ascent)
+            .unwrap_or(px);
         Canvas {
             font,
             cjk,
             px,
             cell_w,
             cell_h,
-            ascent: line.ascent,
+            ascent,
             width,
             height,
             rows: (height / cell_h).max(1),
@@ -247,11 +265,9 @@ impl Canvas {
 
     fn glyph(&mut self, ch: char) -> (Metrics, Vec<u8>) {
         if !self.glyphs.contains_key(&ch) {
-            // CJK needs a font that has the glyph; Hack only covers Latin. The fallback
-            // is a system font until a bundled mono CJK subset lands (D14).
             let font = match (&self.cjk, ch as u32 >= 0x2e80) {
-                (Some(cjk), true) => cjk,
-                _ => &self.font,
+                (Some(cjk), true) => cjk.as_ref(),
+                _ => self.font.as_ref(),
             };
             let (metrics, bitmap) = font.rasterize(ch, self.px);
             self.glyphs.insert(ch, (metrics, bitmap));
@@ -360,6 +376,17 @@ mod tests {
                 FG
             ),
             [1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn bundled_font_keeps_cjk_two_cells_wide() {
+        let font = Canvas::parse_font(crate::config::bundled_font()).unwrap();
+        let (cell_w, _) = Canvas::cell_size_from_font(&font, 14.0);
+        let advance = font.metrics('中', 14.0).advance_width;
+        assert!(
+            (advance - 2.0 * cell_w as f32).abs() <= 1.0,
+            "cell_w={cell_w} cjk_advance={advance}"
         );
     }
 }

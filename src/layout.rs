@@ -44,6 +44,23 @@ impl Layout {
         Layout::Leaf(pane)
     }
 
+    /// Builds a split node from two subtrees (used when restoring a saved layout).
+    pub fn split(
+        split_id: u64,
+        orientation: Orientation,
+        ratio: f32,
+        first: Layout,
+        second: Layout,
+    ) -> Layout {
+        Layout::Split {
+            id: split_id,
+            orientation,
+            ratio: ratio.clamp(MIN_RATIO, 1.0 - MIN_RATIO),
+            first: Box::new(first),
+            second: Box::new(second),
+        }
+    }
+
     /// Replaces the leaf for `pane` with a split holding the old pane and `new_pane`.
     pub fn split_pane(
         &mut self,

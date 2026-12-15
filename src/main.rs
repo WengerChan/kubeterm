@@ -19,6 +19,7 @@ mod logs;
 mod pointer;
 mod pty;
 mod session;
+mod single;
 mod term;
 mod window;
 
@@ -26,6 +27,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use canvas::Canvas;
 use drag::{DropTarget, Point};
 use session::Session;
 use winit::application::ApplicationHandler;
@@ -37,6 +39,13 @@ use winit::window::{CursorIcon, Window, WindowId};
 use window::{Ghost, WindowAction, WindowState, BAR_HEIGHT};
 
 const DEFAULT_WINDOW: (f64, f64) = (1280.0, 800.0);
+
+/// Messages sent by a second launch through the single-instance pipe (D7).
+#[derive(Debug, Clone)]
+enum InstanceMessage {
+    Activate,
+    OpenConnection(String),
+}
 
 /// A tab being dragged: where it came from, which tab, and the latest pointer.
 struct Drag {
@@ -51,9 +60,10 @@ struct App {
     /// Window order, bottom-to-top (the last entry receives overlapping drops).
     order: Vec<WindowId>,
     next_window_id: u64,
-    font: Arc<Vec<u8>>,
+    font: Option<Arc<fontdue::Font>>,
     cjk: Option<Arc<Vec<u8>>>,
     drag: Option<Drag>,
+    layout_dirty: bool,
 }
 
 impl App {
@@ -62,9 +72,10 @@ impl App {
             windows: HashMap::new(),
             order: Vec::new(),
             next_window_id: 1,
-            font: Arc::new(Vec::new()),
+            font: None,
             cjk: None,
             drag: None,
+            layout_dirty: false,
         }
     }
 
@@ -101,7 +112,11 @@ impl App {
         let window_id = window.id();
         let num_id = self.next_window_id;
         self.next_window_id += 1;
-        let state = WindowState::new(window, num_id, self.font.clone(), self.cjk.clone())?;
+        let font = self
+            .font
+            .clone()
+            .ok_or_else(|| "terminal font is not loaded".to_string())?;
+        let state = WindowState::new(window, num_id, font, self.cjk.clone())?;
         self.windows.insert(window_id, state);
         self.order.push(window_id);
         Ok(window_id)
@@ -271,6 +286,7 @@ impl App {
             win.redraw_active();
             win.refresh_title();
         }
+        self.layout_dirty = true;
         self.raise(target_id);
     }
 
@@ -325,12 +341,23 @@ impl App {
             win.redraw_active();
             win.refresh_title();
         }
+        self.layout_dirty = true;
         self.raise(new_id);
     }
 
     /// Kills every session in the window and drops it. The event loop ends when the
     /// last window is gone.
     fn close_window(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId) {
+        if self.windows.len() == 1 {
+            if let Some(win) = self.windows.get(&window_id) {
+                let saved = config::SavedLayout {
+                    windows: vec![win.saved_window()],
+                };
+                if let Err(error) = config::save_layout(&saved) {
+                    eprintln!("kubeterm: could not save layout: {error}");
+                }
+            }
+        }
         let Some(win) = self.windows.remove(&window_id) else {
             return;
         };
@@ -349,38 +376,101 @@ impl App {
         }
         if self.windows.is_empty() {
             event_loop.exit();
+        } else {
+            self.layout_dirty = true;
         }
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<InstanceMessage> for App {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: InstanceMessage) {
+        match event {
+            InstanceMessage::Activate => {
+                if let Some(id) = self.order.last().copied() {
+                    if let Some(win) = self.windows.get(&id) {
+                        win.window.set_minimized(false);
+                        win.window.focus_window();
+                        win.window.request_redraw();
+                    }
+                }
+            }
+            InstanceMessage::OpenConnection(slug) => {
+                let connection = config::load_connections()
+                    .into_iter()
+                    .find(|connection| connection.slug == slug);
+                if let Some(connection) = connection {
+                    if let Some(id) = self.order.last().copied() {
+                        if let Some(win) = self.windows.get_mut(&id) {
+                            win.open_connection(connection);
+                            win.window.set_minimized(false);
+                            win.window.focus_window();
+                        }
+                    }
+                } else {
+                    eprintln!("kubeterm: no connection with slug {slug}");
+                }
+            }
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if !self.windows.is_empty() {
             return;
         }
-        let fonts = egui::FontDefinitions::default();
-        self.font = Arc::new(
-            fonts
-                .font_data
-                .get("Hack")
-                .expect("egui ships Hack")
-                .font
-                .to_vec(),
-        );
-        // egui own fonts have no CJK: the tab bar Chinese labels were boxes. Add a
-        // system CJK font to both families as a fallback.
+        // The terminal uses the bundled monospace CJK font (2:1 advances); egui
+        // chrome keeps its own Latin font and gets the bundled CJK as fallback.
+        // Parse the terminal font once and share it with every pane/window.
+        let font_bytes = config::terminal_font();
+        let parsed = Canvas::parse_font(&font_bytes)
+            .or_else(|| Canvas::parse_font(config::bundled_font()))
+            .expect("embedded font");
+        self.font = Some(Arc::new(parsed));
         self.cjk = config::cjk_font().map(Arc::new);
-        let window_id = match self.create_window_shell(event_loop, None, true) {
-            Ok(id) => id,
-            Err(error) => {
-                eprintln!("kubeterm: {error}");
-                event_loop.exit();
-                return;
+        // Restore the last tab/pane structure (design D13). Sessions are fresh; the
+        // saved layout only knows connections, splits and ratios.
+        let saved = config::load_layout();
+        let connections = config::load_connections();
+        let mut restored_any = false;
+        for (index, saved_window) in saved.windows.iter().enumerate() {
+            let position = if index == 0 {
+                None
+            } else {
+                event_loop.primary_monitor().map(|monitor| {
+                    let scale = monitor.scale_factor();
+                    let origin = monitor.position();
+                    let x = origin.x + ((80.0 + index as f64 * 30.0) * scale) as i32;
+                    let y = origin.y + ((60.0 + index as f64 * 30.0) * scale) as i32;
+                    PhysicalPosition::new(x, y)
+                })
+            };
+            let centered = position.is_none();
+            match self.create_window_shell(event_loop, position, centered) {
+                Ok(window_id) => {
+                    restored_any = true;
+                    if let Some(win) = self.windows.get_mut(&window_id) {
+                        win.restore_tabs(saved_window, &connections);
+                        if win.tabs.is_empty() {
+                            win.open_first_tab();
+                        }
+                        win.window.request_redraw();
+                    }
+                }
+                Err(error) => eprintln!("kubeterm: {error}"),
             }
-        };
-        if let Some(win) = self.windows.get_mut(&window_id) {
-            win.open_first_tab();
-            win.window.request_redraw();
+        }
+        if !restored_any {
+            let window_id = match self.create_window_shell(event_loop, None, true) {
+                Ok(id) => id,
+                Err(error) => {
+                    eprintln!("kubeterm: {error}");
+                    event_loop.exit();
+                    return;
+                }
+            };
+            if let Some(win) = self.windows.get_mut(&window_id) {
+                win.open_first_tab();
+                win.window.request_redraw();
+            }
         }
     }
 
@@ -435,7 +525,7 @@ impl ApplicationHandler for App {
                 };
                 if lines != 0.0 {
                     if let Some(win) = self.windows.get_mut(&window_id) {
-                        win.scroll_focused(lines.round() as isize);
+                        win.scroll_at_pointer(lines.round() as isize);
                     }
                 }
             }
@@ -551,6 +641,22 @@ impl ApplicationHandler for App {
             event_loop.exit();
             return;
         }
+        if self.layout_dirty || self.windows.values().any(|win| win.layout_dirty) {
+            let saved = config::SavedLayout {
+                windows: self
+                    .order
+                    .iter()
+                    .filter_map(|id| self.windows.get(id).map(|win| win.saved_window()))
+                    .collect(),
+            };
+            if let Err(error) = config::save_layout(&saved) {
+                eprintln!("kubeterm: could not save layout: {error}");
+            }
+            self.layout_dirty = false;
+            for win in self.windows.values_mut() {
+                win.layout_dirty = false;
+            }
+        }
         // Drain every window's ptys even when no frame is due; a window whose active
         // terminal produced output asks for a repaint. The 16 ms base wake is the pty
         // poll interval, not a repaint cadence: pumping without painting is cheap, and
@@ -635,13 +741,34 @@ fn main() {
         }
         unsafe { timeBeginPeriod(1) };
     }
-    let event_loop = match EventLoop::new() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let open_slug = args
+        .iter()
+        .position(|arg| arg == "--open")
+        .and_then(|index| args.get(index + 1))
+        .cloned();
+    let intent = match &open_slug {
+        Some(slug) => format!("open:{slug}"),
+        None => "activate".into(),
+    };
+    if single::forward(&intent) {
+        return;
+    }
+    let event_loop = match EventLoop::<InstanceMessage>::with_user_event().build() {
         Ok(event_loop) => event_loop,
         Err(error) => {
             eprintln!("kubeterm: event loop: {error}");
             std::process::exit(1);
         }
     };
+    let proxy = event_loop.create_proxy();
+    single::start_server(move |message| {
+        if let Some(slug) = message.strip_prefix("open:") {
+            let _ = proxy.send_event(InstanceMessage::OpenConnection(slug.to_string()));
+        } else if message.is_empty() || message == "activate" {
+            let _ = proxy.send_event(InstanceMessage::Activate);
+        }
+    });
     let mut app = App::new();
     if let Err(error) = event_loop.run_app(&mut app) {
         eprintln!("kubeterm: {error}");

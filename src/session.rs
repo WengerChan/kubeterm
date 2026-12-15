@@ -23,6 +23,8 @@ pub struct Identity {
     pub context: Option<String>,
     pub namespace: Option<String>,
     pub kubectl: Option<String>,
+    /// Tab colour bar from connection.toml (`#rrggbb` or a basic colour name).
+    pub color: Option<String>,
 }
 
 impl Identity {
@@ -32,7 +34,31 @@ impl Identity {
             context: None,
             namespace: None,
             kubectl: None,
+            color: None,
         }
+    }
+
+    /// Tab title = connection name + namespace (design D16).
+    pub fn tab_label(&self) -> String {
+        match self.namespace.as_deref() {
+            Some(namespace) => format!("{} · {namespace}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
+    /// Pane status bar: connection · context · namespace · kubectl version (D16).
+    pub fn status_line(&self) -> String {
+        let mut parts = vec![self.name.clone()];
+        if let Some(context) = &self.context {
+            parts.push(format!("ctx={context}"));
+        }
+        if let Some(namespace) = &self.namespace {
+            parts.push(format!("ns={namespace}"));
+        }
+        if let Some(kubectl) = &self.kubectl {
+            parts.push(format!("kubectl {kubectl}"));
+        }
+        parts.join(" · ")
     }
 }
 
@@ -70,11 +96,16 @@ impl Session {
         rows: usize,
     ) -> io::Result<Session> {
         let derived = config::derive_kubeconfig(connection)?;
+        let (context, namespace) = config::kubeconfig_context_namespace(connection);
+        let kubectl_path = config::kubectl_for(connection.file.kubectl.as_deref());
+        let kubectl =
+            config::kubectl_version(&kubectl_path).or_else(|| connection.file.kubectl.clone());
         let identity = Identity {
             name: connection.file.name.clone(),
-            context: connection.file.context.clone(),
-            namespace: connection.file.namespace.clone(),
-            kubectl: connection.file.kubectl.clone(),
+            context,
+            namespace: namespace.or_else(|| Some("default".into())),
+            kubectl,
+            color: connection.file.color.clone(),
         };
         let env = config::session_env(Some(&derived));
         let busybox = config::busybox();
@@ -153,11 +184,15 @@ impl Session {
             selector.as_deref(),
             pod,
         );
+        let (context, _) = config::kubeconfig_context_namespace(connection);
+        let kubectl_version =
+            config::kubectl_version(&kubectl).or_else(|| connection.file.kubectl.clone());
         let identity = Identity {
             name: format!("logs:{}", pod),
-            context: connection.file.context.clone(),
+            context,
             namespace: Some(namespace.to_string()),
-            kubectl: connection.file.kubectl.clone(),
+            kubectl: kubectl_version,
+            color: connection.file.color.clone(),
         };
         let busybox = config::busybox();
         let home = config::home();
@@ -261,5 +296,28 @@ fn io_loop(
             let _ = alive.send(());
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identity_formats_tab_label_and_status_line() {
+        let identity = Identity {
+            name: "demo".into(),
+            context: Some("prod".into()),
+            namespace: Some("kube-system".into()),
+            kubectl: Some("1.34.2".into()),
+            color: Some("#ff0000".into()),
+        };
+        assert_eq!(identity.tab_label(), "demo · kube-system");
+        assert_eq!(
+            identity.status_line(),
+            "demo · ctx=prod · ns=kube-system · kubectl 1.34.2"
+        );
+        assert_eq!(Identity::local().tab_label(), "local");
+        assert_eq!(Identity::local().status_line(), "local");
     }
 }
