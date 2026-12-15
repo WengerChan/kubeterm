@@ -17,6 +17,7 @@ use std::process::Command;
 pub struct PodSummary {
     pub name: String,
     pub phase: String,
+    pub containers: Vec<String>,
 }
 
 /// Lists the pods in a namespace (sorted by name). The picker uses this instead of
@@ -52,7 +53,27 @@ pub fn pods_from_json(json: &str) -> Vec<PodSummary> {
                 .and_then(|phase| phase.as_str())
                 .unwrap_or("")
                 .to_string();
-            Some(PodSummary { name, phase })
+            let containers = item
+                .get("spec")
+                .and_then(|spec| spec.get("containers"))
+                .and_then(|containers| containers.as_sequence())
+                .map(|containers| {
+                    containers
+                        .iter()
+                        .filter_map(|container| {
+                            container
+                                .get("name")
+                                .and_then(|name| name.as_str())
+                                .map(str::to_string)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(PodSummary {
+                name,
+                phase,
+                containers,
+            })
         })
         .collect();
     pods.sort_by(|a, b| a.name.cmp(&b.name));
@@ -145,22 +166,34 @@ fn run_json(kubectl: &Path, env: &[(String, String)], args: &[&str]) -> io::Resu
 ///
 /// A pod with no selector is followed by name; the loop still retries, because a
 /// pod can be rescheduled.
-pub fn follow_script(kubectl: &str, namespace: &str, selector: Option<&str>, pod: &str) -> String {
+pub fn follow_script(
+    kubectl: &str,
+    namespace: &str,
+    selector: Option<&str>,
+    pod: &str,
+    container: Option<&str>,
+) -> String {
     let quote = |value: &str| value.replace('\'', "");
     let mut script = format!("NS={}; K=\"{}\"; ", quote(namespace), quote(kubectl));
+    let container_arg = container
+        .map(str::trim)
+        .filter(|container| !container.is_empty())
+        .map(|container| format!(" -c '{}'", quote(container)))
+        .unwrap_or_default();
     if let Some(selector) = selector {
         script.push_str(&format!(
             "SEL='{}'; LAST=''; while true; do P=$(\"$K\" get pod -n \"$NS\" -l \"$SEL\" \
              -o jsonpath='{{.items[0].metadata.name}}' 2>/dev/null); \
              if [ -n \"$P\" ] && [ \"$P\" != \"$LAST\" ]; then LAST=\"$P\"; \
              echo \"--- 跟随 $P ($SEL) ---\"; fi; \
-             if [ -n \"$P\" ]; then \"$K\" logs -f --timestamps --tail=200 -n \"$NS\" \"$P\"; fi; sleep 1; done",
-            quote(selector)
+             if [ -n \"$P\" ]; then \"$K\" logs -f --timestamps --tail=200 -n \"$NS\"{} \"$P\"; fi; sleep 1; done",
+            quote(selector),
+            container_arg
         ));
     } else {
         script.push_str(&format!(
-            "while true; do \"$K\" logs -f --timestamps --tail=200 -n \"$NS\" '{}'; sleep 1; done",
-            quote(pod)
+            "while true; do \"$K\" logs -f --timestamps --tail=200 -n \"$NS\"{} '{}'; sleep 1; done",
+            container_arg, quote(pod)
         ));
     }
     script
@@ -171,9 +204,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pod_list_json_becomes_sorted_summaries() {
+    fn pod_list_json_becomes_sorted_summaries_with_containers() {
         let json = r#"{"items":[
-            {"metadata":{"name":"web-b"},"status":{"phase":"Running"}},
+            {"metadata":{"name":"web-b"},"status":{"phase":"Running"},"spec":{"containers":[{"name":"app"},{"name":"sidecar"}]}},
             {"metadata":{"name":"web-a"},"status":{"phase":"Pending"}},
             {"metadata":{}}
         ]}"#;
@@ -182,11 +215,13 @@ mod tests {
             vec![
                 PodSummary {
                     name: "web-a".into(),
-                    phase: "Pending".into()
+                    phase: "Pending".into(),
+                    containers: Vec::new(),
                 },
                 PodSummary {
                     name: "web-b".into(),
-                    phase: "Running".into()
+                    phase: "Running".into(),
+                    containers: vec!["app".into(), "sidecar".into()],
                 },
             ]
         );
@@ -235,7 +270,13 @@ mod tests {
 
     #[test]
     fn the_follow_script_uses_the_selector_when_there_is_one() {
-        let script = follow_script("C:/bin/kubectl.exe", "default", Some("app=web"), "web-1");
+        let script = follow_script(
+            "C:/bin/kubectl.exe",
+            "default",
+            Some("app=web"),
+            "web-1",
+            None,
+        );
         assert!(script.contains("SEL='app=web'"));
         assert!(script.contains("\"$K\" get pod -n \"$NS\" -l \"$SEL\""));
         assert!(script.contains("\"$K\" logs -f --timestamps --tail=200"));
@@ -243,7 +284,8 @@ mod tests {
 
     #[test]
     fn the_follow_script_falls_back_to_the_pod_name() {
-        let script = follow_script("kubectl", "ns", None, "web-1");
+        let script = follow_script("kubectl", "ns", None, "web-1", Some("sidecar"));
+        assert!(script.contains("-c 'sidecar'"));
         assert!(script.contains("'web-1'"));
         assert!(script.contains("\"$K\" logs -f --timestamps"));
         assert!(!script.contains("SEL="));

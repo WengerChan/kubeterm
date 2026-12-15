@@ -45,6 +45,7 @@ enum TabSource {
         connection: config::Connection,
         namespace: String,
         pod: String,
+        container: Option<String>,
     },
 }
 
@@ -57,7 +58,8 @@ impl TabSource {
                 connection,
                 namespace,
                 pod,
-            } => Session::logs(connection, namespace, pod, cols, rows),
+                container,
+            } => Session::logs(connection, namespace, pod, container.as_deref(), cols, rows),
         }
     }
 
@@ -71,10 +73,12 @@ impl TabSource {
                 connection,
                 namespace,
                 pod,
+                container,
             } => config::SavedSource::Logs {
                 slug: connection.slug.clone(),
                 namespace: namespace.clone(),
                 pod: pod.clone(),
+                container: container.clone(),
             },
         }
     }
@@ -94,6 +98,7 @@ impl TabSource {
                 slug,
                 namespace,
                 pod,
+                container,
             } => connections
                 .iter()
                 .find(|connection| &connection.slug == slug)
@@ -102,6 +107,7 @@ impl TabSource {
                     connection,
                     namespace: namespace.clone(),
                     pod: pod.clone(),
+                    container: container.clone(),
                 }),
         }
     }
@@ -368,6 +374,7 @@ struct LogDialog {
     connection_index: usize,
     namespace: String,
     pod: String,
+    container: String,
     pods: Vec<logs::PodSummary>,
     filter: String,
     error: Option<String>,
@@ -381,6 +388,7 @@ impl LogDialog {
             connection_index,
             namespace,
             pod: String::new(),
+            container: String::new(),
             pods: Vec::new(),
             filter: String::new(),
             error: None,
@@ -908,6 +916,7 @@ impl WindowState {
                 dialog.namespace = namespace;
                 dialog.pods.clear();
                 dialog.pod.clear();
+                dialog.container.clear();
                 dialog.error = Some("还没有任何连接，先导入 kubeconfig".into());
                 dialog.loading = false;
                 dialog.list_rx = None;
@@ -922,6 +931,7 @@ impl WindowState {
                     dialog.namespace = namespace;
                     dialog.pods.clear();
                     dialog.pod.clear();
+                    dialog.container.clear();
                     dialog.error = Some(format!("无法生成临时 kubeconfig: {error}"));
                     dialog.loading = false;
                     dialog.list_rx = None;
@@ -944,6 +954,7 @@ impl WindowState {
             dialog.namespace = namespace;
             dialog.pods.clear();
             dialog.pod.clear();
+            dialog.container.clear();
             dialog.error = None;
             dialog.loading = true;
             dialog.list_rx = Some(rx);
@@ -1437,7 +1448,7 @@ impl WindowState {
         let mut new_tab_choice: Option<Option<usize>> = None;
         let connections = config::load_connections();
         let mut log_dialog = self.logs.take();
-        let mut log_submit: Option<(usize, String, String)> = None;
+        let mut log_submit: Option<(usize, String, String, String)> = None;
         let mut log_reload: Option<(usize, String)> = None;
         let mut log_cancel = false;
         let mut import_dialog = self.import.take();
@@ -1608,6 +1619,36 @@ impl WindowState {
                                     });
                             }
                         }
+                        let selected_containers = dialog
+                            .pods
+                            .iter()
+                            .find(|pod| pod.name == dialog.pod)
+                            .map(|pod| pod.containers.clone())
+                            .unwrap_or_default();
+                        if !dialog.container.is_empty()
+                            && !selected_containers.contains(&dialog.container)
+                        {
+                            dialog.container.clear();
+                        }
+                        if selected_containers.len() > 1 {
+                            ui.label("container");
+                            ui.horizontal_wrapped(|ui| {
+                                ui.selectable_value(
+                                    &mut dialog.container,
+                                    String::new(),
+                                    "(默认/第一个)",
+                                );
+                                for container in &selected_containers {
+                                    ui.selectable_value(
+                                        &mut dialog.container,
+                                        container.clone(),
+                                        container.as_str(),
+                                    );
+                                }
+                            });
+                        } else if let Some(container) = selected_containers.first() {
+                            ui.label(format!("container：{container}"));
+                        }
                         if let Some(error) = &dialog.error {
                             ui.colored_label(egui::Color32::from_rgb(240, 110, 110), error);
                         }
@@ -1621,6 +1662,7 @@ impl WindowState {
                                     dialog.connection_index,
                                     dialog.namespace.clone(),
                                     dialog.pod.clone(),
+                                    dialog.container.clone(),
                                 ));
                             }
                             if ui.button("取消").clicked() {
@@ -1919,13 +1961,15 @@ impl WindowState {
         if log_cancel {
             self.logs = None;
         }
-        if let Some((connection_index, namespace, pod)) = log_submit {
+        if let Some((connection_index, namespace, pod, container)) = log_submit {
             let connections = config::load_connections();
+            let container = (!container.trim().is_empty()).then(|| container.trim().to_string());
             let Some(connection) = connections.get(connection_index) else {
                 self.logs = Some(LogDialog {
                     connection_index,
                     namespace,
                     pod,
+                    container: container.unwrap_or_default(),
                     pods: Vec::new(),
                     filter: String::new(),
                     error: Some("还没有任何连接，先导入 kubeconfig".into()),
@@ -1939,6 +1983,7 @@ impl WindowState {
                 connection: connection.clone(),
                 namespace: namespace.trim().to_string(),
                 pod: pod.trim().to_string(),
+                container,
             };
             match self.open_source(source) {
                 Ok(()) => {
@@ -1950,6 +1995,7 @@ impl WindowState {
                         connection_index,
                         namespace,
                         pod,
+                        container: String::new(),
                         pods: Vec::new(),
                         filter: String::new(),
                         error: Some(format!("打开日志失败: {error}")),

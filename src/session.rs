@@ -167,6 +167,7 @@ impl Session {
         connection: &config::Connection,
         namespace: &str,
         pod: &str,
+        container: Option<&str>,
         cols: usize,
         rows: usize,
     ) -> io::Result<Session> {
@@ -183,6 +184,7 @@ impl Session {
             namespace,
             selector.as_deref(),
             pod,
+            container,
         );
         let (context, _) = config::kubeconfig_context_namespace(connection);
         let kubectl_version =

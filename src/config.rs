@@ -186,6 +186,8 @@ pub enum SavedSource {
         slug: String,
         namespace: String,
         pod: String,
+        #[serde(default)]
+        container: Option<String>,
     },
 }
 
@@ -706,6 +708,15 @@ users: []
                                 second: Box::new(SavedNode::Leaf),
                             }),
                         },
+                    },
+                    SavedTab {
+                        source: SavedSource::Logs {
+                            slug: "prod".into(),
+                            namespace: "default".into(),
+                            pod: "web-1".into(),
+                            container: Some("sidecar".into()),
+                        },
+                        layout: SavedNode::Leaf,
                     },
                 ],
             }],
