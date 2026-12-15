@@ -89,7 +89,10 @@ impl Theme {
         // purer white than the tinted surface in light mode.
         let well = |t: f32| mix(background, if dark { black } else { white }, t);
 
-        let bar_bg = towards(0.045);
+        // Unified canvas: the chrome, sidebar and terminal share one ground (the
+        // "quiet precision" workbench rule); depth comes from hairlines and
+        // sunken/elevated controls, not from a stack of tinted bands.
+        let bar_bg = background;
         let bar_top = towards(0.11);
         let surface = towards(0.075);
         let surface_hover = towards(0.12);
@@ -130,13 +133,13 @@ impl Theme {
             danger: rgb(scheme.ansi[1]),
             success: rgb(scheme.ansi[2]),
             warning: rgb(scheme.ansi[3]),
-            tab_hover: rgb(towards(0.105)),
+            tab_hover: rgb(towards(0.06)),
             // The active tab is the terminal background itself: it reads as one
             // continuous surface with the grid below, like a browser tab.
             tab_active: rgb(background),
             tab_close_hot: rgb(towards(0.24)),
-            status_bg: rgb(towards(0.032)),
-            divider: rgb(towards(0.1)),
+            status_bg: rgb(background),
+            divider: rgb(towards(0.11)),
             scrollbar_track: rgb(towards(0.02)),
             scrollbar_thumb: rgb(mix(background, foreground, 0.26)),
             scrollbar_thumb_hover: rgb(mix(background, foreground, 0.45)),
@@ -283,14 +286,13 @@ mod tests {
         let theme = Theme::from_scheme(&scheme);
         assert!(theme.dark);
         assert_eq!(theme.window_bg, rgb(scheme.background));
-        assert_ne!(theme.bar_bg, theme.window_bg);
-        // The tab strip is a ladder above the terminal; the active tab is the
-        // terminal background itself (it joins the grid) and hover sits above rest.
-        assert!(luminance(rgb_of(theme.bar_bg)) > luminance(rgb_of(theme.window_bg)));
-        assert!(luminance(rgb_of(theme.tab_hover)) > luminance(rgb_of(theme.bar_bg)));
+        // The workbench sits on one unified ground; only hover lifts a tab.
+        assert_eq!(theme.bar_bg, theme.window_bg);
+        assert_eq!(theme.status_bg, theme.window_bg);
+        assert!(luminance(rgb_of(theme.tab_hover)) > luminance(rgb_of(theme.window_bg)));
         assert_eq!(theme.tab_active, theme.window_bg);
-        // dialogs sit above the tab strip, controls above dialogs
-        assert!(luminance(rgb_of(theme.surface)) > luminance(rgb_of(theme.bar_bg)));
+        // dialogs float above the canvas, controls above dialogs
+        assert!(luminance(rgb_of(theme.surface)) > luminance(rgb_of(theme.window_bg)));
         assert!(luminance(rgb_of(theme.surface_hover)) > luminance(rgb_of(theme.surface)));
         // the terminal paints the scheme itself, not a hard-coded palette
         assert_eq!(theme.term.background, scheme.background);
@@ -304,8 +306,8 @@ mod tests {
         assert!(!theme.dark);
         assert!(luminance(rgb_of(theme.window_bg)) > 0.8);
         assert!(luminance(rgb_of(theme.text)) < 0.3);
-        // light chrome shadows the terminal background instead of lifting it
-        assert!(luminance(rgb_of(theme.bar_bg)) < luminance(rgb_of(theme.window_bg)));
+        // light chrome shares the terminal ground too
+        assert_eq!(theme.bar_bg, theme.window_bg);
     }
 
     #[test]

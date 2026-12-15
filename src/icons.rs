@@ -21,6 +21,7 @@ pub enum Icon {
     Search,
     SplitRight,
     SplitDown,
+    Sidebar,
     ChevronRight,
     Check,
     Keyboard,
@@ -144,6 +145,10 @@ pub fn paint(painter: &egui::Painter, rect: Rect, color: Color32, icon: Icon) {
         Icon::SplitDown => {
             poly(&[(-0.62, -0.52), (0.62, -0.52), (0.62, 0.52), (-0.62, 0.52)]);
             line(&[(-0.62, 0.04), (0.62, 0.04)]);
+        }
+        Icon::Sidebar => {
+            poly(&[(-0.66, -0.52), (0.66, -0.52), (0.66, 0.52), (-0.66, 0.52)]);
+            line(&[(-0.18, -0.52), (-0.18, 0.52)]);
         }
     }
 }
