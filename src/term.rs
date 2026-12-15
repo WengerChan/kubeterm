@@ -18,7 +18,7 @@ use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::vte::ansi::{Color, Processor};
 
 /// One cell of the visible screen: the character and what it is painted with.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct CellData {
     pub ch: char,
     pub fg: Color,

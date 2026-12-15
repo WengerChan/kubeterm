@@ -41,9 +41,48 @@ struct Running {
     canvas: Option<Canvas>,
     font: Vec<u8>,
     screen: Vec<Vec<CellData>>,
+    previous_screen: Option<Vec<Vec<CellData>>>,
     next_frame: Instant,
     last_size: (usize, usize),
     modifiers: ModifiersState,
+    import: Option<ImportDialog>,
+    logs: Option<LogDialog>,
+}
+
+struct LogDialog {
+    namespace: String,
+    pod: String,
+    error: Option<String>,
+}
+
+impl LogDialog {
+    fn new() -> LogDialog {
+        LogDialog {
+            namespace: "default".into(),
+            pod: String::new(),
+            error: None,
+        }
+    }
+}
+
+struct ImportDialog {
+    name: String,
+    path: String,
+    context: String,
+    namespace: String,
+    error: Option<String>,
+}
+
+impl ImportDialog {
+    fn new() -> ImportDialog {
+        ImportDialog {
+            name: String::new(),
+            path: String::new(),
+            context: String::new(),
+            namespace: String::new(),
+            error: None,
+        }
+    }
 }
 
 struct App {
@@ -129,9 +168,10 @@ impl Running {
                 session.snapshot(&mut self.screen);
                 let cursor = session.terminal.cursor();
                 if let Some(canvas) = self.canvas.as_mut() {
-                    canvas.draw_screen(&self.screen);
+                    canvas.draw_screen(&self.screen, self.previous_screen.as_deref());
                     canvas.draw_cursor(cursor.0, cursor.1, false);
                 }
+                self.previous_screen = Some(self.screen.clone());
             }
         }
 
@@ -157,6 +197,14 @@ impl Running {
         let mut switched: Option<usize> = None;
         let mut add_tab = false;
         let mut close_tab: Option<usize> = None;
+        let mut open_import = false;
+        let mut open_logs = false;
+        let mut log_dialog = self.logs.take();
+        let mut log_submit: Option<(String, String)> = None;
+        let mut log_cancel = false;
+        let mut import_dialog = self.import.take();
+        let mut import_submit: Option<(String, String, String, String)> = None;
+        let mut import_cancel = false;
         let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
             egui::Area::new(egui::Id::new("tab-bar"))
                 .fixed_pos(egui::pos2(0.0, 0.0))
@@ -175,8 +223,65 @@ impl Running {
                         if ui.button("x").clicked() {
                             close_tab = Some(active);
                         }
+                        if ui.button("导入").clicked() {
+                            open_import = true;
+                        }
+                        if ui.button("日志").clicked() {
+                            open_logs = true;
+                        }
                     });
                 });
+            if let Some(dialog) = log_dialog.as_mut() {
+                egui::Window::new("日志面板")
+                    .collapsible(false)
+                    .show(ui.ctx(), |ui| {
+                        ui.label("namespace");
+                        ui.text_edit_singleline(&mut dialog.namespace);
+                        ui.label("pod（跟随它的 workload selector，重建后继续）");
+                        ui.text_edit_singleline(&mut dialog.pod);
+                        if let Some(error) = &dialog.error {
+                            ui.colored_label(egui::Color32::from_rgb(240, 110, 110), error);
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("打开").clicked() {
+                                log_submit = Some((dialog.namespace.clone(), dialog.pod.clone()));
+                            }
+                            if ui.button("取消").clicked() {
+                                log_cancel = true;
+                            }
+                        });
+                    });
+            }
+            if let Some(dialog) = import_dialog.as_mut() {
+                egui::Window::new("导入 kubeconfig")
+                    .collapsible(false)
+                    .show(ui.ctx(), |ui| {
+                        ui.label("名称（显示在 tab 上）");
+                        ui.text_edit_singleline(&mut dialog.name);
+                        ui.label("kubeconfig 文件路径");
+                        ui.text_edit_singleline(&mut dialog.path);
+                        ui.label("context（留空 = 不指定）");
+                        ui.text_edit_singleline(&mut dialog.context);
+                        ui.label("namespace（留空 = kubeconfig 自带）");
+                        ui.text_edit_singleline(&mut dialog.namespace);
+                        if let Some(error) = &dialog.error {
+                            ui.colored_label(egui::Color32::from_rgb(240, 110, 110), error);
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("导入并打开").clicked() {
+                                import_submit = Some((
+                                    dialog.name.clone(),
+                                    dialog.path.clone(),
+                                    dialog.context.clone(),
+                                    dialog.namespace.clone(),
+                                ));
+                            }
+                            if ui.button("取消").clicked() {
+                                import_cancel = true;
+                            }
+                        });
+                    });
+            }
         });
         self.egui_state
             .handle_platform_output(&self.window, full_output.platform_output);
@@ -216,8 +321,87 @@ impl Running {
                 session.snapshot(&mut self.screen);
                 let cursor = session.terminal.cursor();
                 if let Some(canvas) = self.canvas.as_mut() {
-                    canvas.draw_screen(&self.screen);
+                    canvas.draw_screen(&self.screen, self.previous_screen.as_deref());
                     canvas.draw_cursor(cursor.0, cursor.1, false);
+                }
+                self.previous_screen = Some(self.screen.clone());
+            }
+        }
+        if open_import {
+            self.import = Some(ImportDialog::new());
+        } else {
+            self.import = import_dialog;
+        }
+        if open_logs {
+            self.logs = Some(LogDialog::new());
+        } else {
+            self.logs = log_dialog;
+        }
+        if log_cancel {
+            self.logs = None;
+        }
+        if let Some((namespace, pod)) = log_submit {
+            let connections = config::load_connections();
+            let Some(connection) = connections.first() else {
+                self.logs = Some(LogDialog {
+                    error: Some("还没有任何连接，先导入 kubeconfig".into()),
+                    ..LogDialog::new()
+                });
+                self.logs.as_mut().unwrap().pod = pod;
+                return;
+            };
+            let (cols, rows) = self.grid_size();
+            match Session::logs(connection, namespace.trim(), pod.trim(), cols, rows) {
+                Ok(session) => {
+                    self.sessions.push(session);
+                    self.active = self.sessions.len() - 1;
+                    self.logs = None;
+                    self.redraw_active();
+                }
+                Err(error) => {
+                    self.logs = Some(LogDialog {
+                        error: Some(format!("打开日志失败: {error}")),
+                        namespace,
+                        pod,
+                    });
+                }
+            }
+        }
+        if import_cancel {
+            self.import = None;
+        }
+        if let Some((name, path, context, namespace)) = import_submit {
+            let context = (!context.trim().is_empty()).then(|| context.trim().to_string());
+            let namespace = (!namespace.trim().is_empty()).then(|| namespace.trim().to_string());
+            match config::import_kubeconfig(
+                &name,
+                std::path::Path::new(&path),
+                context.as_deref(),
+                namespace.as_deref(),
+                None,
+            ) {
+                Ok(connection) => {
+                    let (cols, rows) = self.grid_size();
+                    match Session::connection(&connection, cols, rows) {
+                        Ok(session) => {
+                            self.sessions.push(session);
+                            self.active = self.sessions.len() - 1;
+                            self.import = None;
+                            self.redraw_active();
+                        }
+                        Err(error) => {
+                            self.import = Some(ImportDialog {
+                                error: Some(format!("已导入，但打不开: {error}")),
+                                ..ImportDialog::new()
+                            });
+                        }
+                    }
+                }
+                Err(error) => {
+                    self.import = Some(ImportDialog {
+                        error: Some(format!("导入失败: {error}")),
+                        ..ImportDialog::new()
+                    });
                 }
             }
         }
@@ -280,7 +464,7 @@ impl Running {
             session.snapshot(&mut self.screen);
             let cursor = session.terminal.cursor();
             if let Some(canvas) = self.canvas.as_mut() {
-                canvas.draw_screen(&self.screen);
+                canvas.draw_screen(&self.screen, None);
                 canvas.draw_cursor(cursor.0, cursor.1, false);
             }
         }
@@ -412,9 +596,12 @@ impl ApplicationHandler for App {
             canvas: None,
             font,
             screen: Vec::new(),
+            previous_screen: None,
             next_frame: Instant::now(),
             last_size: (0, 0),
             modifiers: ModifiersState::empty(),
+            import: None,
+            logs: None,
         };
         // A configured connection opens first if there is one.
         if let Some(first) = config::load_connections().first() {

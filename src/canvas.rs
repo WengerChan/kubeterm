@@ -84,22 +84,55 @@ impl Canvas {
         }
     }
 
-    /// Paints the whole visible screen. Row-level damage is the next optimisation;
-    /// this still avoids egui's rasteriser for the grid.
-    pub fn draw_screen(&mut self, screen: &[Vec<CellData>]) {
-        for row in 0..self.rows {
-            self.fill_row(row);
-            let Some(cells) = screen.get(row) else {
-                continue;
-            };
-            for (col, cell) in cells.iter().enumerate().take(self.cols) {
-                if cell.ch == ' ' {
-                    continue;
-                }
-                let fg = color_to_rgb(cell.fg, FG);
-                let x = col as i32 * self.cell_w as i32;
-                self.draw_glyph(row, x, cell.ch, fg);
+    /// Paints the visible screen, with the previous one if known: when every row is
+    /// the previous row moved up by one, the canvas scrolls by moving pixels and
+    /// rasterises only the new bottom row (spike P3's saving).
+    pub fn draw_screen(&mut self, screen: &[Vec<CellData>], previous: Option<&[Vec<CellData>]>) {
+        if let Some(previous) = previous {
+            if previous.len() == screen.len() && self.scrolled_by_one(screen, previous) {
+                self.scroll_up_one_row();
+                self.draw_row(
+                    self.rows - 1,
+                    screen.get(self.rows - 1).map(Vec::as_slice).unwrap_or(&[]),
+                );
+                return;
             }
+        }
+        for row in 0..self.rows {
+            self.draw_row(row, screen.get(row).map(Vec::as_slice).unwrap_or(&[]));
+        }
+    }
+
+    /// True when screen[i] equals previous[i-1] for every row below the first: the
+    /// content scrolled up one line.
+    fn scrolled_by_one(&self, screen: &[Vec<CellData>], previous: &[Vec<CellData>]) -> bool {
+        screen.len() == self.rows
+            && screen
+                .iter()
+                .enumerate()
+                .skip(1)
+                .all(|(row, cells)| cells == &previous[row - 1])
+    }
+
+    fn scroll_up_one_row(&mut self) {
+        let shift = self.cell_h * self.width;
+        if shift < self.pixels.len() {
+            self.pixels.copy_within(shift.., 0);
+        }
+    }
+
+    fn draw_row(&mut self, row: usize, cells: &[CellData]) {
+        if row >= self.rows {
+            return;
+        }
+        self.fill_row(row);
+        for (col, cell) in cells.iter().enumerate().take(self.cols) {
+            if cell.ch == ' ' {
+                continue;
+            }
+            let fg = color_to_rgb(cell.fg, FG);
+            let x = col as i32 * self.cell_w as i32;
+            self.draw_glyph(row, x, cell.ch, fg);
         }
     }
 
