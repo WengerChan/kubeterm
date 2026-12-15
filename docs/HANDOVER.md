@@ -18,7 +18,8 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 | 产品骨架 | ✅ 可运行：pty / term / config / session / canvas / window loop / logs / dialogs |
 | 多窗口 + Chrome 式拖标签 | ✅ 已在 Server 2016 RDP 实测通过（build 14393，session 2，1440×900，`41ab090`）：拖到别的窗口标签栏 = 合并，拖出所有窗口 = 在该处新建窗口并聚焦，拖走单标签窗口的最后一个标签 = 源窗口关闭，落在原窗口/别的窗口主体 = 不动；拖动中幽灵标签跟光标，移动后的 tab 仍能输入和按窗口尺寸重排。该版本本机 30 个测试通过、Windows 目标 `cargo check` 通过。不同 DPI（≠100%）缩放下的拖拽未测 |
 | 分屏 pane | ✅ 已实现并在 Server 2016 RDP 实测（`ed0aee5`）：一个 tab 内可嵌套拆分，每个 pane 是独立 shell 会话、共享该 tab 的 `KUBECONFIG`；焦点 pane 有边框。快捷键：`Ctrl+Shift+D` 左右分屏、`Ctrl+Shift+E` 上下分屏、`Ctrl+Shift+Q` 关闭焦点 pane（最后一个 pane 则关 tab）、`Ctrl+Shift+方向键` 切换焦点 pane；鼠标点击 pane 聚焦，拖动分隔线调整比例 |
-| 单元测试 | 37 个（config、logs、term、canvas 调色板、拖拽命中判定、活动标签下标、分屏布局树 7 个），`cargo test` 不需要 Windows |
+| 选中 / 复制粘贴 / 滚动条 | ✅ 已实现并在 Server 2016 RDP 实测（`4c03d50`）：鼠标拖动选择（选区反色高亮，锚定网格行，反向拖动同样支持）；`Ctrl+Shift+C` 复制选区到 Windows 剪贴板，`Ctrl+Shift+V` 粘贴（终端开启 bracketed paste 时自动包 `ESC[200~…ESC[201~`，否则换行转 `\r`）；每个 pane 右侧有滚动条（只在有回滚历史时出现），可点击/拖动，鼠标滚轮照常滚动焦点 pane。尚未做双击选词/三击选行 |
+| 单元测试 | 43 个（config、logs、term 选择/回滚、canvas 调色板、拖拽命中判定、活动标签下标、分屏布局树、滚动条几何），`cargo test` 不需要 Windows |
 | CI | `probe` / `checks` / `product` 三个 job，全绿；`product-bin` 分支发布 `kubeterm.exe` 和 `kubeterm.zip` |
 
 ## 在 Server 2016 上验证过的（2026-12-15）
@@ -41,11 +42,19 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
   - 带两个 pane 的 tab 拖到窗口外 → 两个 pane 一起搬到新窗口并重绘，源窗口关闭。
   - 截图：`docs/screenshots/2026-12-15-split-horizontal.png`、`2026-12-15-split-nested.png`。
   - 发现：拖动分隔线/缩放窗口触发 winpty `set_size` 重排时，终端里已有输出可能出现重复行/错位（窗口 resize 与分屏共用同一路径，属于未解决的 winpty resize 重绘风险）。
+- 选中/复制粘贴/滚动条（构建 `4c03d50`，RDP 自动化）：
+  - `echo SELECTME-123` 后用鼠标拖动选中输出行 → 选区反色高亮；`Ctrl+Shift+C` 后同一 RDP 会话的 `[Windows.Forms.Clipboard]::GetText()` 得到精确的 `SELECTME-123`。
+  - 在提示符输入 `echo ` 后 `Ctrl+Shift+V` → 粘贴出 `echo SELECTME-123`，回车执行输出 `SELECTME-123`。
+  - `seq 1 120` 后右侧出现滚动条，thumb 位于底部；拖动 thumb 到顶部显示第 1 行起的历史内容，thumb 到顶；再用鼠标滚轮向下滚回到中后部内容。
+  - 截图：`docs/screenshots/2026-12-15-selection.png`、`2026-12-15-paste.png`、`2026-12-15-scrollbar-tail.png`、`2026-12-15-scrollbar-top.png`。
 - 截图其余在 `docs/screenshots/`。
 
 ## 已修过的坑（避免重踩）
 
-- 渲染必须走 `grid.display_iter()`；直接 `grid[Line(i)]` 忽略 scroll 偏移。
+- 渲染必须走 `grid.display_iter()`；直接 `grid[Line(i)]` 忽略 scroll 偏移。注意 `display_iter()` 给的 `point.line` 是真实网格行（回滚区为负数），视口行 = `line + display_offset`；旧 `Terminal::snapshot` 直接把 line 当行号并丢掉负数行，导致滚轮/滚动条回滚后画面不对，已在 `4c03d50` 修正。
+- 选区：`alacritty_terminal::selection::Selection` 的 simple 选区里 start 用 `Side::Left`、end 用 `Side::Right` 才是两端都包含；反向拖动要先按网格点排序再构造，否则会差一列。选区锚在真实网格行上，滚动后仍跟着原内容走；渲染时 `CellData.selected` 在 canvas 里按反色高亮。
+- 剪贴板：winit 没有剪贴板 API，Windows 上直接调 Win32 `CF_UNICODETEXT`（`src/clipboard.rs`）；`OpenClipboard` 可能被其它进程短暂占用，重试 10 次。粘贴多行只在终端未开 bracketed paste 时把 `\n` 转成 `\r`。
+- 滚动条几何是纯函数（`src/layout.rs` 的 `scrollbar_geometry` / `scrollbar_offset`）：`history=0` 不显示，偏移 0=尾部、history=顶部；拖动时按 thumb 中心映射到 offset，测试覆盖尾部/顶部和夹取。
 - 多窗口：winit 的鼠标事件按窗口分发，拖到别的窗口/窗口外后源窗口收不到释放；Windows 上在 `about_to_wait` 里轮询 `GetCursorPos` + `GetAsyncKeyState`（`src/pointer.rs`），跨窗口松手不会丢。跨窗口放下后源窗口 egui 没见到 release，下一帧要补一个 `Event::PointerGone`。
 - 多窗口性能：pty 轮询（`pump`）从 `paint` 里拆出来，放在 `about_to_wait` 的 16ms 轮询里；只有活跃终端有新输出才请求重绘，否则每个窗口都会以 60fps 空转。
 - softbuffer 会交回上一帧的像素，`egui_software_backend` 只把非透明形状混合上去、不会清屏 → 标签栏每帧必须先把背景清掉（`src/window.rs` 的 `bytes[..bar_px*w].fill(...)`），否则删 tab、移动 tab、拖拽幽灵都会留下残影（在 RDP 实测里发现并修掉，`41ab090`）。
@@ -106,7 +115,7 @@ kubeconfig.yaml   集群 kubeconfig
 
 ## 还没做（下一步候选）
 
-1. 选中 / 复制粘贴 / 滚动条
+1. 双击选词 / 三击选行（目前选区只支持鼠标拖动）
 2. 日志面板的 pod 选择器（现在是输入框 + selector 解析；解析只在单测验过）
 3. 会话状态栏（连接 · context · namespace · kubectl 版本）与 tab 颜色条（D16 只做了标题）
 4. 内嵌 CJK 等宽字体（当前终端 CJK 走系统字体回退）
