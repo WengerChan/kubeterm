@@ -85,22 +85,11 @@ pub(crate) struct DirectWriteTextSystem {
 struct DirectWriteComponents {
     locale: HSTRING,
     factory: IDWriteFactory5,
-    in_memory_loader: IDWriteInMemoryFontFileLoader,
-    builder: IDWriteFontSetBuilder1,
     text_renderer: TextRendererWrapper,
     system_ui_font_name: SharedString,
     system_subpixel_rendering: bool,
 }
 
-impl Drop for DirectWriteComponents {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = self
-                .factory
-                .UnregisterFontFileLoader(&self.in_memory_loader);
-        }
-    }
-}
 
 struct DirectWriteState {
     system_font_collection: IDWriteFontCollection1,
@@ -118,12 +107,8 @@ struct DirectWriteState {
 impl DirectWriteTextSystem {
     pub(crate) fn new() -> Result<Self> {
         let factory: IDWriteFactory5 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-        // The `IDWriteInMemoryFontFileLoader` here is supported starting from
-        // Windows 10 Creators Update, which consequently requires the entire
-        // `DirectWriteTextSystem` to run on `win10 1703`+.
-        let in_memory_loader = unsafe { factory.CreateInMemoryFontFileLoader()? };
-        unsafe { factory.RegisterFontFileLoader(&in_memory_loader)? };
-        let builder = unsafe { factory.CreateFontSetBuilder()? };
+        // Server 2016 (1607) has no IDWriteInMemoryFontFileLoader (1703+); we do
+        // not add custom fonts, so use the system collection as the custom one.
         let mut locale = [0u16; LOCALE_NAME_MAX_LENGTH as usize];
         unsafe { GetUserDefaultLocaleName(&mut locale) };
         let locale = HSTRING::from_wide(&locale);
@@ -134,8 +119,6 @@ impl DirectWriteTextSystem {
         let components = DirectWriteComponents {
             locale,
             factory,
-            in_memory_loader,
-            builder,
             text_renderer,
             system_ui_font_name,
             system_subpixel_rendering,
@@ -148,12 +131,7 @@ impl DirectWriteTextSystem {
                 .GetSystemFontCollection(false, &mut result, false)?;
             result.context("Failed to get system font collection")?
         };
-        let custom_font_set = unsafe { components.builder.CreateFontSet()? };
-        let custom_font_collection = unsafe {
-            components
-                .factory
-                .CreateFontCollectionFromFontSet(&custom_font_set)?
-        };
+        let custom_font_collection = system_font_collection.clone();
 
         Ok(Self {
             components,
@@ -302,37 +280,8 @@ impl DirectWriteState {
         components: &DirectWriteComponents,
         fonts: Vec<Cow<'static, [u8]>>,
     ) -> Result<()> {
-        for font_data in fonts {
-            match font_data {
-                Cow::Borrowed(data) => unsafe {
-                    let font_file = components
-                        .in_memory_loader
-                        .CreateInMemoryFontFileReference(
-                            &components.factory,
-                            data.as_ptr().cast(),
-                            data.len() as _,
-                            None,
-                        )?;
-                    components.builder.AddFontFile(&font_file)?;
-                },
-                Cow::Owned(data) => unsafe {
-                    let font_file = components
-                        .in_memory_loader
-                        .CreateInMemoryFontFileReference(
-                            &components.factory,
-                            data.as_ptr().cast(),
-                            data.len() as _,
-                            None,
-                        )?;
-                    components.builder.AddFontFile(&font_file)?;
-                },
-            }
-        }
-        let set = unsafe { components.builder.CreateFontSet()? };
-        let collection = unsafe { components.factory.CreateFontCollectionFromFontSet(&set)? };
-        self.custom_font_collection = collection;
-
-        Ok(())
+        let _ = (components, fonts);
+        Err(anyhow::anyhow!("custom fonts not supported on this Server 2016 compatibility build"))
     }
 
     fn generate_font_fallbacks(

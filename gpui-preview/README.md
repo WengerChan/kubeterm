@@ -30,6 +30,11 @@ function from it (`u_strlen`, in `destination_list.rs`). `vendor/gpui_platform_w
 0.3.0 crate with that one call replaced by a local UTF-16 length scan, so the preview has no
 `icuuc.dll` import. (The other API-set imports resolve through the Windows API-set schema.)
 
+Server 2016 (1607) also predates `IDWriteInMemoryFontFileLoader` (Windows 10 1703+), which GPUI's
+DirectWrite text system creates unconditionally. The same vendored platform crate patches
+`direct_write.rs` to skip that loader and use the system font collection as its custom
+collection; `add_fonts` returns an error in this preview (we do not load custom fonts).
+
 ## What this shell has
 
 - GPUI workbench layout: 40px integrated title bar (brand / command pill / sidebar toggle /
