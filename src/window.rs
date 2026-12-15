@@ -456,6 +456,8 @@ impl ImportDialog {
 
 struct SettingsDialog {
     version: String,
+    font: String,
+    mirror: String,
     message: Option<String>,
     error: Option<String>,
     loading: bool,
@@ -464,8 +466,11 @@ struct SettingsDialog {
 
 impl SettingsDialog {
     fn new() -> SettingsDialog {
+        let config = config::load_config();
         SettingsDialog {
             version: String::new(),
+            font: config.font.unwrap_or_default(),
+            mirror: config.kubectl_mirror.unwrap_or_default(),
             message: None,
             error: None,
             loading: false,
@@ -817,6 +822,7 @@ impl WindowState {
 
     /// The saved tab/pane structure of this window (design D13).
     pub(crate) fn saved_window(&self) -> config::SavedWindow {
+        let size = self.window.inner_size();
         config::SavedWindow {
             tabs: self
                 .tabs
@@ -827,6 +833,8 @@ impl WindowState {
                 })
                 .collect(),
             active: self.active,
+            width: Some(size.width),
+            height: Some(size.height),
         }
     }
 
@@ -1425,6 +1433,7 @@ impl WindowState {
         let mut open_new_tab = false;
         let mut settings_download: Option<String> = None;
         let mut settings_set_default: Option<String> = None;
+        let mut settings_save_config = false;
         let mut new_tab_choice: Option<Option<usize>> = None;
         let connections = config::load_connections();
         let mut log_dialog = self.logs.take();
@@ -1699,9 +1708,14 @@ impl WindowState {
                         if let Some(error) = &dialog.error {
                             ui.colored_label(egui::Color32::from_rgb(240, 110, 110), error);
                         }
-                        ui.label(
-                            "下载镜像在 config.toml 的 kubectl_mirror 配置，默认 https://dl.k8s.io",
-                        );
+                        ui.separator();
+                        ui.label("终端字体文件路径（留空 = 内嵌 Noto Mono CJK，需重启生效）");
+                        ui.text_edit_singleline(&mut dialog.font);
+                        ui.label("kubectl 下载镜像（留空 = https://dl.k8s.io）");
+                        ui.text_edit_singleline(&mut dialog.mirror);
+                        if ui.button("保存配置").clicked() {
+                            settings_save_config = true;
+                        }
                     });
             }
             if let Some(ghost) = ghost.as_ref() {
@@ -1879,6 +1893,25 @@ impl WindowState {
                         dialog.error = None;
                     }
                     Err(error) => dialog.error = Some(format!("保存 config.toml 失败: {error}")),
+                }
+            }
+            urgent = true;
+        }
+        if settings_save_config {
+            if let Some(dialog) = self.settings.as_mut() {
+                let mut file = config::load_config();
+                file.font =
+                    (!dialog.font.trim().is_empty()).then(|| dialog.font.trim().to_string());
+                file.kubectl_mirror =
+                    (!dialog.mirror.trim().is_empty()).then(|| dialog.mirror.trim().to_string());
+                match config::save_config(&file) {
+                    Ok(()) => {
+                        dialog.message = Some("配置已保存（字体改动重启后生效）".into());
+                        dialog.error = None;
+                    }
+                    Err(error) => {
+                        dialog.error = Some(format!("保存 config.toml 失败: {error}"));
+                    }
                 }
             }
             urgent = true;

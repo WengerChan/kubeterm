@@ -162,6 +162,11 @@ pub struct SavedWindow {
     pub tabs: Vec<SavedTab>,
     #[serde(default)]
     pub active: usize,
+    /// Inner window size in physical pixels (None = default 1280x800).
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -679,6 +684,8 @@ users: []
         let layout = SavedLayout {
             windows: vec![SavedWindow {
                 active: 1,
+                width: Some(1280),
+                height: Some(800),
                 tabs: vec![
                     SavedTab {
                         source: SavedSource::Local,

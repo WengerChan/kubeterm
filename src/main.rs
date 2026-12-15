@@ -31,7 +31,7 @@ use canvas::Canvas;
 use drag::{DropTarget, Point};
 use session::Session;
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{CursorIcon, Window, WindowId};
@@ -85,6 +85,7 @@ impl App {
         event_loop: &ActiveEventLoop,
         position: Option<PhysicalPosition<i32>>,
         centered: bool,
+        size: Option<(u32, u32)>,
     ) -> Result<WindowId, String> {
         // Centre on the primary monitor for the first window: Windows picks an
         // arbitrary spot otherwise, and on a 1440x900 RDP desktop that can put the
@@ -92,6 +93,10 @@ impl App {
         let mut attributes = Window::default_attributes()
             .with_title("kubeterm")
             .with_inner_size(LogicalSize::new(DEFAULT_WINDOW.0, DEFAULT_WINDOW.1));
+        if let Some((width, height)) = size {
+            attributes =
+                attributes.with_inner_size(PhysicalSize::new(width.max(320), height.max(200)));
+        }
         if let Some(position) = position {
             attributes = attributes.with_position(position);
         } else if centered {
@@ -306,14 +311,18 @@ impl App {
             .unwrap_or(1.0);
         let x = pointer.x - (120.0 * scale) as i32;
         let y = pointer.y - (BAR_HEIGHT * 0.5 * scale as f32) as i32;
-        let new_id =
-            match self.create_window_shell(event_loop, Some(PhysicalPosition::new(x, y)), false) {
-                Ok(id) => id,
-                Err(error) => {
-                    eprintln!("kubeterm: {error}");
-                    return;
-                }
-            };
+        let new_id = match self.create_window_shell(
+            event_loop,
+            Some(PhysicalPosition::new(x, y)),
+            false,
+            None,
+        ) {
+            Ok(id) => id,
+            Err(error) => {
+                eprintln!("kubeterm: {error}");
+                return;
+            }
+        };
         let tab = self
             .windows
             .get_mut(&source)
@@ -444,7 +453,11 @@ impl ApplicationHandler<InstanceMessage> for App {
                 })
             };
             let centered = position.is_none();
-            match self.create_window_shell(event_loop, position, centered) {
+            let saved_size = match (saved_window.width, saved_window.height) {
+                (Some(width), Some(height)) => Some((width, height)),
+                _ => None,
+            };
+            match self.create_window_shell(event_loop, position, centered, saved_size) {
                 Ok(window_id) => {
                     restored_any = true;
                     if let Some(win) = self.windows.get_mut(&window_id) {
@@ -459,7 +472,7 @@ impl ApplicationHandler<InstanceMessage> for App {
             }
         }
         if !restored_any {
-            let window_id = match self.create_window_shell(event_loop, None, true) {
+            let window_id = match self.create_window_shell(event_loop, None, true, None) {
                 Ok(id) => id,
                 Err(error) => {
                     eprintln!("kubeterm: {error}");
