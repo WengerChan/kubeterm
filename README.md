@@ -12,7 +12,7 @@
 | P2 | winpty 在目标机器上给出真 TTY，并注入 `KUBECONFIG` | 已通过（Server 2016 build 14393 + CI 的 windows-2022） |
 | P3 | RDP 会话下的渲染性能 | 已通过（CPU 光栅 + 终端画布，60fps 刷屏 CPU 43%） |
 
-先读 **[docs/design.md](docs/design.md)**：17 条已确认决策、三条 seam、机制与风险。验证方法与判据在 **[spike/SPIKE.md](spike/SPIKE.md)**。
+先读 **[docs/HANDOVER.md](docs/HANDOVER.md)**（最简状态与下一步），再读 **[docs/design.md](docs/design.md)**（已确认决策、seam、机制与风险）；验证方法与判据在 **[spike/SPIKE.md](spike/SPIKE.md)**。
 
 ## 目录
 
