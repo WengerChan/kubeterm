@@ -17,7 +17,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 | P3 渲染性能 | ✅ 通过：CPU 光栅 + 终端画布，60fps 刷屏 CPU 43% |
 | 产品骨架 | ✅ 可运行：pty / term / config / session / canvas / window loop / logs / dialogs |
 | 多窗口 + Chrome 式拖标签 | ✅ 已在 Server 2016 RDP 实测通过（build 14393，session 2，1440×900，`41ab090`）：拖到别的窗口标签栏 = 合并，拖出所有窗口 = 在该处新建窗口并聚焦，拖走单标签窗口的最后一个标签 = 源窗口关闭，落在原窗口/别的窗口主体 = 不动；拖动中幽灵标签跟光标，移动后的 tab 仍能输入和按窗口尺寸重排。该版本本机 30 个测试通过、Windows 目标 `cargo check` 通过。不同 DPI（≠100%）缩放下的拖拽未测 |
-| 分屏 pane | ✅ 已实现并在 Server 2016 RDP 实测（`ed0aee5`）：一个 tab 内可嵌套拆分，每个 pane 是独立 shell 会话、共享该 tab 的 `KUBECONFIG`；焦点 pane 有蓝色边框（raw 像素按 BGRA）。快捷键：`Ctrl+Shift+D` 左右分屏、`Ctrl+Shift+E` 上下分屏、`Ctrl+Shift+Q` 关闭焦点 pane（最后一个 pane 则关 tab）、`Ctrl+Shift+方向键` 切换焦点 pane；鼠标点击 pane 聚焦，拖动分隔线调整比例 |
+| 分屏 pane | ✅ 已实现并在 Server 2016 RDP 实测（`ed0aee5`）：一个 tab 内可嵌套拆分，每个 pane 是独立 shell 会话、共享该 tab 的 `KUBECONFIG`；焦点 pane 有边框。快捷键：`Ctrl+Shift+D` 左右分屏、`Ctrl+Shift+E` 上下分屏、`Ctrl+Shift+Q` 关闭焦点 pane（最后一个 pane 则关 tab）、`Ctrl+Shift+方向键` 切换焦点 pane；鼠标点击 pane 聚焦，拖动分隔线调整比例 |
 | 单元测试 | 37 个（config、logs、term、canvas 调色板、拖拽命中判定、活动标签下标、分屏布局树 7 个），`cargo test` 不需要 Windows |
 | CI | `probe` / `checks` / `product` 三个 job，全绿；`product-bin` 分支发布 `kubeterm.exe` 和 `kubeterm.zip` |
 
@@ -52,6 +52,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 - 标签命中判定是纯函数（`src/drag.rs` 的 `hit_test`）：窗口客户区矩形按物理像素、标签栏高度按各窗口 DPI 计算，最近聚焦/新建的窗口在顶层接收重叠落点。
 - 分屏布局是纯树（`src/layout.rs`）：`Leaf(pane)` / `Split{orientation, ratio, first, second}`，几何按窗口本地物理像素计算；命中分隔线/焦点邻居/移除叶子折叠父 split 都有单测。每个 pane 有自己的 `Canvas` 和终端网格，布局变化时 `Canvas::resize` 复用字体和字形缓存（不重新解析字体）。切换焦点时旧 pane 的 `previous_screen` 置空强制全量重绘，否则旧光标会留在画布上。
 - 分屏拖分隔线时窗口/终端尺寸在每一帧都变化，`Session::resize` 会反复调用 winpty `set_size`；winpty 重排重绘会把旧输出重复吐进终端模型（实测看到重复行），这是已知的 winpty resize 重绘问题，和窗口 resize 同源。
+- 画布/软缓冲按 BGRA 字节序解释，直接往 `[u8; 4]` 写 `[r,g,b,a]` 会红蓝交换（分屏焦点边框写了 `[64,118,190]`，实际显示橙色）。改颜色时按 BGRA 写。
 - 排版按列不按字符（宽字符 2 列）。
 - winpty：读管道到 EOF 会永久挂起（轮询 `PeekNamedPipe`）；子进程打印完立刻退出时最后一帧不冲（探针里停 1 秒）；环境块是替换不是合并（必须继承父进程环境）；默认 MSVC 构建缺 `vcruntime140.dll` → 必须 `+crt-static`。
 - WinRM：`cmd.exe` 8191 字符限制（PSRP 传大文件）；Server 2016 的 PowerShell 默认不启用 TLS 1.2（下载 GitHub/dl.k8s.io 要显式设）。
