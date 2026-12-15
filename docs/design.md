@@ -50,6 +50,8 @@
 | D17 | CI（Windows）出绿色 zip，解压即用，不写注册表、不需要管理员 | 跳板机上通常没有安装权限 | 无自动更新、无签名（v1） |
 | D18 | 发布构建一律 `-C target-feature=+crt-static`（静态链接 CRT） | 目标机上没有 VC++ 运行库，动态链接的 exe 直接 `0xC0000135` | 包体略大；换编译器或升级 Rust 时要确认该目标仍支持静态 CRT |
 | D19 | 一个 kubeconfig 里多个 context 时，会话启动时派生一份临时 kubeconfig，钉住 `current-context` 与默认 namespace | `helm`、`k9s`、脚本看到的都是同一个集群；配置目录里的原文件不被改写 | 多一个临时文件的生命周期；相对路径要处理（见 §7.1） |
+| D20 | 二进制查找顺序：`~/.kubeterm/bin` 存在就用它，否则用 exe 旁的 `bin/`（winpty DLL 始终在 exe 旁） | 绿色 zip 解压即用；用户目录只放集群配置 | 两套位置，文档要说清；用户自己放 bin 后行为会切换 |
+| D21 | `kubeterm.exe --smoke`：无窗口跑一次本地会话并打印终端屏幕，供 CI 和 WinRM 里的服务器验证 | 服务会话、CI runner、WinRM 都没有桌面但能跑 winpty | 只覆盖本地 shell 一条路径 |
 
 ## 5. 形态
 
@@ -197,3 +199,4 @@ kubeconfig 的导入交互（粘贴 / 选文件）、日志过滤与高亮、命
 ## 11. 变更记录
 
 - 2026-12-14：初版。设计与 spike 范围由一轮 grilling 定稿。
+- 2026-12-15：P3 通过（CPU 光栅 + 终端画布，60fps 刷屏 CPU 43%）；产品骨架落地（pty/term/config/session/canvas/window loop），CI 打出绿色 zip；D20、D21 补充。

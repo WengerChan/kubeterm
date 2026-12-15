@@ -51,6 +51,12 @@ cargo test --bin term-probe
 cargo run  --bin term-probe
 ```
 
+## 测试
+
+- CI：`probe`（探针 P2）、`checks`（fmt + 测试）、`product`（构建 + `--smoke` + 绿包）。
+- 本机：`cargo test`（配置/日志/调色板，16 个测试，不需要 Windows）。
+- 服务器：`kubeterm.exe --smoke` 验证 winpty + BusyBox + 终端模型的产品路径；GUI 要在 RDP 会话里看。
+
 ## 关键约束
 
 - 目标机器是 Windows Server 2016，**没有 ConPTY**，PTY 只能走 winpty。
