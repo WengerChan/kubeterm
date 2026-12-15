@@ -441,17 +441,7 @@ impl ApplicationHandler<InstanceMessage> for App {
         let connections = config::load_connections();
         let mut restored_any = false;
         for (index, saved_window) in saved.windows.iter().enumerate() {
-            let position = if index == 0 {
-                None
-            } else {
-                event_loop.primary_monitor().map(|monitor| {
-                    let scale = monitor.scale_factor();
-                    let origin = monitor.position();
-                    let x = origin.x + ((80.0 + index as f64 * 30.0) * scale) as i32;
-                    let y = origin.y + ((60.0 + index as f64 * 30.0) * scale) as i32;
-                    PhysicalPosition::new(x, y)
-                })
-            };
+            let position = saved_window_position(event_loop, saved_window, index);
             let centered = position.is_none();
             let saved_size = match (saved_window.width, saved_window.height) {
                 (Some(width), Some(height)) => Some((width, height)),
@@ -524,6 +514,13 @@ impl ApplicationHandler<InstanceMessage> for App {
                 if let Some(win) = self.windows.get_mut(&window_id) {
                     win.next_frame = Instant::now();
                 }
+                self.layout_dirty = true;
+            }
+            WindowEvent::Moved(_) => {
+                if let Some(win) = self.windows.get_mut(&window_id) {
+                    win.next_frame = Instant::now();
+                }
+                self.layout_dirty = true;
             }
             WindowEvent::ModifiersChanged(modifiers) => {
                 if let Some(win) = self.windows.get_mut(&window_id) {
@@ -727,6 +724,39 @@ fn smoke() -> i32 {
     } else {
         eprintln!("smoke: the shell never echoed the marker");
         1
+    }
+}
+
+/// Restores the saved outer window position if its top-left corner still lies on
+/// an available monitor; otherwise falls back to the old centered/cascade layout.
+fn saved_window_position(
+    event_loop: &ActiveEventLoop,
+    saved: &config::SavedWindow,
+    index: usize,
+) -> Option<PhysicalPosition<i32>> {
+    if let (Some(x), Some(y)) = (saved.x, saved.y) {
+        let on_monitor = event_loop.available_monitors().any(|monitor| {
+            let origin = monitor.position();
+            let size = monitor.size();
+            x >= origin.x
+                && y >= origin.y
+                && x < origin.x + size.width as i32
+                && y < origin.y + size.height as i32
+        });
+        if on_monitor {
+            return Some(PhysicalPosition::new(x, y));
+        }
+    }
+    if index == 0 {
+        None
+    } else {
+        event_loop.primary_monitor().map(|monitor| {
+            let scale = monitor.scale_factor();
+            let origin = monitor.position();
+            let x = origin.x + ((80.0 + index as f64 * 30.0) * scale) as i32;
+            let y = origin.y + ((60.0 + index as f64 * 30.0) * scale) as i32;
+            PhysicalPosition::new(x, y)
+        })
     }
 }
 

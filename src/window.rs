@@ -853,7 +853,10 @@ impl WindowState {
     /// The saved tab/pane structure of this window (design D13).
     pub(crate) fn saved_window(&self) -> config::SavedWindow {
         let size = self.window.inner_size();
+        let position = self.window.outer_position().ok();
         config::SavedWindow {
+            x: position.map(|p| p.x),
+            y: position.map(|p| p.y),
             tabs: self
                 .tabs
                 .iter()

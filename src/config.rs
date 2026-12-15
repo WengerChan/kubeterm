@@ -167,6 +167,11 @@ pub struct SavedWindow {
     pub width: Option<u32>,
     #[serde(default)]
     pub height: Option<u32>,
+    /// Outer window position in physical screen pixels (None = center/cascade).
+    #[serde(default)]
+    pub x: Option<i32>,
+    #[serde(default)]
+    pub y: Option<i32>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -700,6 +705,8 @@ users: []
                 active: 1,
                 width: Some(1280),
                 height: Some(800),
+                x: Some(120),
+                y: Some(80),
                 tabs: vec![
                     SavedTab {
                         source: SavedSource::Local,
