@@ -59,7 +59,7 @@ cargo run  --bin term-probe
 ## 测试
 
 - CI：`probe`（探针 P2）、`checks`（fmt + 测试）、`product`（构建 + `--smoke` + 绿包）。
-- 本机：`cargo test`（配置/日志/调色板/拖拽命中/分屏布局/选择与滚动条，43 个测试，不需要 Windows）。
+- 本机：`cargo test`（配置/日志/调色板/拖拽命中/分屏布局/选择与滚动条/选词选行，44 个测试，不需要 Windows）。
 - 服务器：`kubeterm.exe --smoke` 验证 winpty + BusyBox + 终端模型的产品路径；GUI 要在 RDP 会话里看。
 
 ## 在 Server 2016 上验证过（2026-12-15）
@@ -69,7 +69,7 @@ cargo run  --bin term-probe
 - 集群 tab：`demo · kube-system`，`echo $KUBECONFIG` 得到派生文件，`cat` 出来 `current-context: demo-ctx`、`namespace: kube-system` 已生效、相对证书路径保留。
 - 截图在测试时由 RDP 会话里抓取（`%TEMP%\shot.png`）。
 
-已支持分屏（`Ctrl+Shift+D` 左右、`Ctrl+Shift+E` 上下、`Ctrl+Shift+Q` 关 pane、`Ctrl+Shift+方向键` 切焦点），以及鼠标选区、`Ctrl+Shift+C` 复制、`Ctrl+Shift+V` 粘贴和每 pane 的滚动条。还没做的：双击选词/三击选行、日志面板的 pod 选择、会话状态栏、内嵌 CJK 等宽字体；多窗口拖标签已在 Server 2016 RDP 实测（100% 缩放），其他 DPI 缩放待测。
+已支持分屏（`Ctrl+Shift+D` 左右、`Ctrl+Shift+E` 上下、`Ctrl+Shift+Q` 关 pane、`Ctrl+Shift+方向键` 切焦点），以及鼠标选区（双击选词、三击选行）、`Ctrl+Shift+C` 复制、`Ctrl+Shift+V` 粘贴和每 pane 的滚动条。还没做的：日志面板的 pod 选择、会话状态栏、内嵌 CJK 等宽字体；多窗口拖标签已在 Server 2016 RDP 实测（100% 缩放），其他 DPI 缩放待测。
 
 ## 关键约束
 
