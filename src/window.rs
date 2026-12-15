@@ -2247,7 +2247,8 @@ impl WindowState {
         }
         if ctrl && matches!(event.logical_key, Key::Named(NamedKey::Tab)) {
             if !self.tabs.is_empty() {
-                self.active = (self.active + 1) % self.tabs.len();
+                let step = if shift { self.tabs.len() - 1 } else { 1 };
+                self.active = (self.active + step) % self.tabs.len();
                 self.redraw_active();
                 self.refresh_title();
             }

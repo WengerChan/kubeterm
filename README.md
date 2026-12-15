@@ -82,7 +82,7 @@ cargo run  --bin term-probe
 - 集群 tab：`demo · kube-system`，`echo $KUBECONFIG` 得到派生文件，`cat` 出来 `current-context: demo-ctx`、`namespace: kube-system` 已生效、相对证书路径保留。
 - 截图在测试时由 RDP 会话里抓取（`%TEMP%\shot.png`）。
 
-已支持分屏（`Ctrl+Shift+D` 左右、`Ctrl+Shift+E` 上下、`Ctrl+Shift+Q` 关 pane、`Ctrl+Shift+方向键` 切焦点），鼠标选区（双击选词、三击选行）、`Ctrl+Shift+C` 复制、`Ctrl+Shift+V` 粘贴和每 pane 的滚动条；新增日志 pod 选择器、每 pane 状态栏与 tab 颜色条、内嵌 CJK 等宽字体、布局持久化、单实例 IPC、kubectl 版本设置/下载和 xterm 按键编码。还没做的：真实集群 `exec -it`/vim 与 resize 重绘、不同 DPI 缩放实测、日志容器选择；多窗口拖标签已在 Server 2016 RDP 实测（100% 缩放），其他 DPI 缩放待测。
+已支持分屏（`Ctrl+Shift+D` 左右、`Ctrl+Shift+E` 上下、`Ctrl+Shift+Q` 关 pane、`Ctrl+Shift+方向键` 切焦点），鼠标选区（双击选词、三击选行）、`Ctrl+Shift+C` 复制、`Ctrl+Shift+V` 粘贴和每 pane 的滚动条；新增日志 pod 选择器、每 pane 状态栏与 tab 颜色条、内嵌 CJK 等宽字体、布局持久化、单实例 IPC、kubectl 版本设置/下载和 xterm 按键编码。还没做的：真实集群 `exec -it`/vim 与 resize 重绘、不同 DPI 缩放实测；多窗口拖标签已在 Server 2016 RDP 实测（100% 缩放），其他 DPI 缩放待测。
 
 ## 关键约束
 
