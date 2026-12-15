@@ -298,7 +298,7 @@ pub fn install_kubectl(version: &str) -> io::Result<PathBuf> {
         let url = kubectl_download_url(&version, load_config().kubectl_mirror.as_deref());
         let tmp_text = tmp.to_string_lossy().replace('\'', "''");
         let script = format!(
-            "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri '{url}' -OutFile '{tmp_text}'"
+            "$ProgressPreference='SilentlyContinue'; $ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri '{url}' -OutFile '{tmp_text}'"
         );
         let status = Command::new("powershell.exe")
             .args([
