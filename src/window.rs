@@ -510,6 +510,11 @@ impl WindowState {
         // the terminal pixels.
         let ppp = self.window.scale_factor() as f32;
         let bar_px = (BAR_HEIGHT * ppp).round() as usize;
+        // softbuffer hands back the previous frame's pixels and the egui software
+        // renderer only blends non-transparent shapes, so nothing else clears the tab
+        // bar. Without this, removed tabs and the drag ghost stay painted there.
+        let clear = bar_px.min(h) * w;
+        bytes[..clear].fill([12, 12, 14, 255]);
         if let Some(canvas) = self.canvas.as_ref() {
             let canvas_w = canvas.width.min(w);
             let rows = canvas.height.min(h.saturating_sub(bar_px));
