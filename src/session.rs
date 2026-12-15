@@ -39,6 +39,7 @@ impl Identity {
     }
 
     /// Tab title = connection name + namespace (design D16).
+    #[allow(dead_code)]
     pub fn tab_label(&self) -> String {
         match self.namespace.as_deref() {
             Some(namespace) => format!("{} · {namespace}", self.name),
@@ -47,6 +48,7 @@ impl Identity {
     }
 
     /// Pane status bar: connection · context · namespace · kubectl version (D16).
+    #[allow(dead_code)]
     pub fn status_line(&self) -> String {
         let mut parts = vec![self.name.clone()];
         if let Some(context) = &self.context {

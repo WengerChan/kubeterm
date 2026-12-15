@@ -26,7 +26,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 | 单实例（D7） | ✅ 已实现（`e7eb095`，已实测）：每用户命名管道 `\\.\pipe\kubeterm-<user>`；首次启动创建监听线程并通过 EventLoopProxy 投递消息，再次启动写 `activate` 或 `--open <slug>` 后退出；已有实例聚焦最后一个窗口或打开对应连接 |
 | kubectl 版本管理（D10） | ✅ 已实现（`e7eb095`，已实测）：设置对话框列出已安装版本、设为默认、在后台线程按 `kubectl_mirror` 下载指定版本（PowerShell + TLS 1.2 到 `bin/kubectl/<version>/kubectl.exe`），并可在 UI 编辑 `config.toml` 的 `font` 与 `kubectl_mirror`；导入 kubeconfig 对话框可选 kubectl 版本与标签颜色（写入 connection.toml） |
 | 终端按键编码 | ✅ 已实现并补单测：F1–F12、Insert/Delete、Shift+Tab、带 Shift/Ctrl/Alt 修饰的方向键/Home/End/PageUp/PageDown、Alt+字符前缀、Ctrl+Space/Ctrl+Backspace；Shift+PageUp/PageDown 走回滚；滚轮按指针所在 pane 滚动 |
-| 单元测试 | 66 个（config（含 layout 序列化、kubectl URL、有效 context/namespace）、logs（含 pod JSON）、term（含选择/回滚/选词选行）、canvas（含 2:1 CJK 字体）、拖拽命中、分屏布局/滚动条几何、按键编码、状态栏文本、保存分屏树），`cargo test` 不需要 Windows |
+| 单元测试 | 71 个（config（含 layout 序列化、kubectl URL、有效 context/namespace）、logs（含 pod JSON）、term（含选择/回滚/选词选行）、canvas（含 2:1 CJK 字体）、theme、icons（app icon）、BGRA/圆角像素、拖拽命中、分屏布局/滚动条几何、按键编码、保存分屏树），`cargo test` 不需要 Windows；可选 headless 预览见上 |
 | CI | `probe` / `checks` / `product` 三个 job，全绿；`product-bin` 分支发布 `kubeterm.exe` 和 `kubeterm.zip` |
 
 ## 在 Server 2016 上验证过的（2026-12-15）
@@ -96,6 +96,18 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
   - 窗口位置持久化：`SavedWindow` 增加 `x/y`，窗口 `Moved`/`Resized` 标记 layout_dirty 并落盘；用 `SetWindowPos` 把窗口移到 (200,120)，`layout.toml` 马上写入 `x=200,y=120`，杀进程重启后窗口仍在 (200,120)（截图 `2026-12-15-window-position-restored.png`）。把 x 改成 9999 再启动会回退到居中（不会把窗口放到屏外）。提交 `0326159`，构建 `198464f`。
   - 空闲重绘：egui 的 repaint_delay 之前被 `min(200ms)` 截断，空闲时窗口每秒重绘 5 次（20s 静置 CPU 时间 0.281s）；改为上限 1s 后同场景 0.078s（约 -72%），16ms pty pump 保持不变。提交 `7a2d20e`，构建 `7f2a0e0`。
   - 字体子集化：`assets/NotoSansMonoCJKsc-Regular.otf` 从 16MB / 65,535 glyph 缩为 1.8MB / 7,875 glyph（GB2312 + ASCII/Latin-1 + 常用标点/箭头/框线/全角）。exe 38MB→10MB；WorkingSet 420MB→76MB。GB2312 之外的生僻字缺字，可用 `config.toml` 的 `font=` 指向完整 Noto 或其它字体；`cat cjk.txt` 的 `中文测试ABC` 显示正常。
+
+- **UI 全面升级（2026-12-15 晚）**：
+  - 主题梯子：`window_bg < bar_bg < surface < surface_hover < surface_active`，新增 `bar_top / field_bg / border_strong / faint / accent_hover / accent_soft / scrollbar_thumb_hover`；活动 tab 直接用终端背景（与网格连成一体）+ 连接色顶部细条；accent 取当前 scheme 的 ANSI 蓝。
+  - 新增 `src/icons.rs`：手绘矢量图标（terminal / cluster / logs / plus / upload / settings / close / check / alert / keyboard …）、`paint_logo` 品牌标、`app_icon_rgba` 用 accent 瓷砖 + 提示符生成 64×64 窗口图标（`set_window_icon`，任务栏不再用默认图标，也不需要图片资源）。
+  - Tab 条 46px：左边品牌瓷砖（`>_`）+ wordmark + 竖线；tab 用 kind 图标、名称 + 弱化 namespace、连接色顶部高亮、hover 淡入、活动/hover 才显示关闭 `×`、`+`；右边 [导入 日志 设置 帮助] 带图标 ghost 按钮（窄窗自动收成纯图标）；新「帮助」按钮打开快捷键一览。
+  - Pane 状态条 26px：连接色圆点 + 名称 + `ctx` / `ns` / `kubectl` 键值对（key faint、value muted），本地 shell 显示 `shell 本机 BusyBox`；分屏时聚焦 pane 左侧 accent 竖条、右侧 `1 / 2`。
+  - 分屏 gutter 3→5px + 中间圆角把手（hover/拖动变 accent）；滚动条 6→7px 圆头 + hover 加亮；聚焦边框改为抗锯齿圆角描边（SDF 光栅，2px accent）。
+  - 对话框全部重做：`egui::Modal` 深色遮罩 + 圆角 14 卡片 + 软阴影 + 图标 tile 标题区（标题/副标题/右上关闭）+ hairline + footer；自定义 Primary / Secondary / Ghost 按钮、pill chip、notice、badge、theme card。新建标签=卡片式「本地终端」+ 集群连接摘要（无连接时内嵌「导入 kubeconfig」按钮）；导入=两列 6 字段 grid；日志=连接 pill + namespace + 过滤 + pod 行（phase 圆点、phase badge、容器数）+ 容器 chips；设置=三个 tab `外观 / kubectl / 终端与网络`（外观是 11 个 scheme 的 2 列缩略卡）；另有快捷键一览（12 条 + 键帽样式）。
+  - 模态语义：modal 开着时键/滚轮/点击不再漏给后面的终端或 tab 条；Esc 或点遮罩关闭（`ModalResponse::should_close`）；文本框照常由 egui 接管。
+  - 修掉一个调色板 bug：softbuffer 是 BGRA 顺序（egui 软件后端用 `ColorFieldOrder::Bgra` 做 swizzle），但终端 canvas 的 RGB 像素之前直接 blit → R/B 交换：Tokyo Night 的底在截图里是 (38,27,26) 的棕色，不是 (26,27,38) 的深蓝。现在 `blit_pane` 逐像素 swizzle，所有 raw fill 走 `bgra()`。
+  - 预览工具：`KUBETERM_UI_PREVIEW=1 cargo test preview::render_ui_preview_when_asked` → `target/ui-preview/*.ppm`（headless egui 软光栅，3 遍 pass 等 area 淡入/尺寸稳定；不设环境变量时该测试立即返回）。设计稿截图 `docs/screenshots/2026-12-15-ui-redesign-*.png`（headless 渲染，不是 RDP 截图）。
+  - 单测 66→71（BGRA 通道序、圆角填充/焦点描边边界、app icon）；`cargo check --target x86_64-pc-windows-msvc` 通过。
 
 ## 已修过的坑（避免重踩）
 

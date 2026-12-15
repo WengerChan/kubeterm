@@ -2,6 +2,12 @@
 //! motty does it: chrome colours are mixes of the scheme background towards white
 //! (dark schemes) or black (light schemes), so one scheme re-skins the whole window.
 //! The terminal grid consumes `TermPalette` through its own canvas.
+//!
+//! The ladder is deliberate: `window_bg` (the terminal) < `bar_bg` (tab strip) <
+//! `surface` (dialogs) < `surface_hover` < `surface_active`. Borders are two
+//! strengths: `border` for hairlines inside a surface, `border_strong` for the edge
+//! of a floating dialog. Accents come from the scheme's ANSI blue so the chrome and
+//! the terminal always belong to the same palette.
 
 use egui::{Color32, CornerRadius, FontId, Margin, Shadow, Stroke, TextStyle};
 
@@ -22,17 +28,24 @@ pub struct Theme {
     pub window_bg: Color32,
     /// The window bar (tab strip) colour, a touch above the terminal background.
     pub bar_bg: Color32,
+    /// A hairline highlight at the top edge of the tab strip.
+    pub bar_top: Color32,
     pub surface: Color32,
     pub surface_hover: Color32,
+    pub surface_active: Color32,
+    pub field_bg: Color32,
     pub border: Color32,
+    pub border_strong: Color32,
     pub text: Color32,
     pub muted: Color32,
+    pub faint: Color32,
     pub accent: Color32,
+    pub accent_hover: Color32,
+    pub accent_soft: Color32,
     pub on_accent: Color32,
     pub danger: Color32,
     pub success: Color32,
     pub warning: Color32,
-    pub tab: Color32,
     pub tab_hover: Color32,
     pub tab_active: Color32,
     pub tab_close_hot: Color32,
@@ -40,6 +53,7 @@ pub struct Theme {
     pub divider: Color32,
     pub scrollbar_track: Color32,
     pub scrollbar_thumb: Color32,
+    pub scrollbar_thumb_hover: Color32,
     pub term: TermPalette,
 }
 
@@ -61,40 +75,35 @@ fn rgb_of(color: Color32) -> [u8; 3] {
 }
 
 impl Theme {
-    /// The palette motty's `paletteFromScheme` produces: for a dark scheme the
-    /// chrome sits 4% (shell) to 24% (close-button hot) of the way from the scheme
-    /// background towards white; a light scheme instead shadows the background.
+    /// The palette motty's `paletteFromScheme` produces, extended with the few
+    /// tokens the refined chrome needs. For a dark scheme the ladder climbs from the
+    /// scheme background towards white; a light scheme instead shadows the background.
     pub fn from_scheme(scheme: &Scheme) -> Theme {
         let background = scheme.background;
         let foreground = scheme.foreground;
         let dark = scheme.is_dark();
         let white = [255u8, 255, 255];
-        let toward = |t: f32| mix(background, if dark { white } else { [0, 0, 0] }, t);
-        let (shell, surface, surface_hover, border, tab, tab_hover, tab_active, tab_close_hot) =
-            if dark {
-                (
-                    toward(0.04),
-                    toward(0.07),
-                    toward(0.11),
-                    toward(0.15),
-                    toward(0.07),
-                    toward(0.12),
-                    toward(0.19),
-                    toward(0.24),
-                )
-            } else {
-                (
-                    toward(0.05),
-                    mix(background, white, 0.45),
-                    toward(0.04),
-                    toward(0.11),
-                    toward(0.08),
-                    toward(0.03),
-                    mix(background, white, 0.45),
-                    toward(0.07),
-                )
-            };
-        let accent = rgb(scheme.ansi[4]);
+        let black = [0u8, 0, 0];
+        let towards = |t: f32| mix(background, if dark { white } else { black }, t);
+        // A "well" that goes the other way: darker than the terminal in dark mode,
+        // purer white than the tinted surface in light mode.
+        let well = |t: f32| mix(background, if dark { black } else { white }, t);
+
+        let bar_bg = towards(0.045);
+        let bar_top = towards(0.11);
+        let surface = towards(0.075);
+        let surface_hover = towards(0.12);
+        let surface_active = towards(0.18);
+        let field_bg = well(if dark { 0.14 } else { 0.55 });
+        let border = towards(0.15);
+        let border_strong = towards(0.26);
+        let muted = mix(background, foreground, 0.64);
+        let faint = mix(background, foreground, 0.42);
+
+        let accent_rgb = scheme.ansi[4];
+        let accent = rgb(accent_rgb);
+        let accent_hover = rgb(mix(accent_rgb, if dark { white } else { black }, 0.18));
+        let accent_soft = Theme::alpha(accent, if dark { 40 } else { 30 });
         let on_accent = if luminance(rgb_of(accent)) > 0.55 {
             Color32::from_rgb(8, 10, 14)
         } else {
@@ -103,31 +112,65 @@ impl Theme {
         Theme {
             dark,
             window_bg: rgb(background),
-            bar_bg: rgb(shell),
+            bar_bg: rgb(bar_bg),
+            bar_top: rgb(bar_top),
             surface: rgb(surface),
             surface_hover: rgb(surface_hover),
+            surface_active: rgb(surface_active),
+            field_bg: rgb(field_bg),
             border: rgb(border),
+            border_strong: rgb(border_strong),
             text: rgb(foreground),
-            muted: rgb(mix(background, foreground, 0.58)),
+            muted: rgb(muted),
+            faint: rgb(faint),
             accent,
+            accent_hover,
+            accent_soft,
             on_accent,
             danger: rgb(scheme.ansi[1]),
             success: rgb(scheme.ansi[2]),
             warning: rgb(scheme.ansi[3]),
-            tab: rgb(tab),
-            tab_hover: rgb(tab_hover),
-            tab_active: rgb(tab_active),
-            tab_close_hot: rgb(tab_close_hot),
-            status_bg: rgb(shell),
-            divider: rgb(border),
-            scrollbar_track: rgb(surface),
-            scrollbar_thumb: rgb(mix(background, foreground, 0.32)),
+            tab_hover: rgb(towards(0.105)),
+            // The active tab is the terminal background itself: it reads as one
+            // continuous surface with the grid below, like a browser tab.
+            tab_active: rgb(background),
+            tab_close_hot: rgb(towards(0.24)),
+            status_bg: rgb(towards(0.032)),
+            divider: rgb(towards(0.1)),
+            scrollbar_track: rgb(towards(0.02)),
+            scrollbar_thumb: rgb(mix(background, foreground, 0.26)),
+            scrollbar_thumb_hover: rgb(mix(background, foreground, 0.45)),
             term: TermPalette {
                 background,
                 foreground,
                 cursor: scheme.cursor,
                 ansi: scheme.ansi,
             },
+        }
+    }
+
+    /// The same colour with an explicit alpha channel (for soft accents and
+    /// badges that have to let the surface underneath show through).
+    pub fn alpha(color: Color32, alpha: u8) -> Color32 {
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+    }
+
+    /// The floating-dialog shadow; soft and wide so the card reads as lifted.
+    pub fn modal_shadow(&self) -> Shadow {
+        if self.dark {
+            Shadow {
+                offset: [0, 18],
+                blur: 48,
+                spread: 0,
+                color: Color32::from_black_alpha(150),
+            }
+        } else {
+            Shadow {
+                offset: [0, 14],
+                blur: 36,
+                spread: 0,
+                color: Color32::from_black_alpha(55),
+            }
         }
     }
 }
@@ -149,22 +192,18 @@ pub fn install(ctx: &egui::Context, theme: &Theme) {
     visuals.override_text_color = Some(theme.text);
     visuals.panel_fill = theme.bar_bg;
     visuals.window_fill = theme.surface;
-    visuals.window_stroke = Stroke::new(1.0_f32, theme.border);
-    visuals.window_corner_radius = CornerRadius::same(10);
-    visuals.menu_corner_radius = CornerRadius::same(8);
-    visuals.window_shadow = Shadow {
+    visuals.window_stroke = Stroke::new(1.0_f32, theme.border_strong);
+    visuals.window_corner_radius = CornerRadius::same(14);
+    visuals.menu_corner_radius = CornerRadius::same(10);
+    visuals.window_shadow = theme.modal_shadow();
+    visuals.popup_shadow = Shadow {
         offset: [0, 10],
         blur: 28,
         spread: 0,
-        color: Color32::from_black_alpha(110),
+        color: Color32::from_black_alpha(120),
     };
-    visuals.popup_shadow = Shadow {
-        offset: [0, 6],
-        blur: 18,
-        spread: 0,
-        color: Color32::from_black_alpha(100),
-    };
-    visuals.extreme_bg_color = theme.window_bg;
+    visuals.extreme_bg_color = theme.field_bg;
+    visuals.text_edit_bg_color = Some(theme.field_bg);
     visuals.faint_bg_color = theme.surface;
     visuals.code_bg_color = theme.surface;
     visuals.hyperlink_color = theme.accent;
@@ -175,7 +214,7 @@ pub fn install(ctx: &egui::Context, theme: &Theme) {
         Color32::from_rgba_unmultiplied(accent[0], accent[1], accent[2], 70);
     visuals.selection.stroke = Stroke::new(1.0_f32, theme.accent);
 
-    let radius = CornerRadius::same(6);
+    let radius = CornerRadius::same(7);
     let mut inactive = visuals.widgets.inactive;
     inactive.bg_fill = theme.surface;
     inactive.weak_bg_fill = theme.surface;
@@ -188,7 +227,7 @@ pub fn install(ctx: &egui::Context, theme: &Theme) {
     let mut hovered = visuals.widgets.hovered;
     hovered.bg_fill = theme.surface_hover;
     hovered.weak_bg_fill = theme.surface_hover;
-    hovered.bg_stroke = Stroke::new(1.0_f32, theme.border);
+    hovered.bg_stroke = Stroke::new(1.0_f32, theme.border_strong);
     hovered.fg_stroke = Stroke::new(1.0_f32, theme.text);
     hovered.corner_radius = radius;
     hovered.expansion = 0.0;
@@ -206,7 +245,7 @@ pub fn install(ctx: &egui::Context, theme: &Theme) {
     let mut open = visuals.widgets.open;
     open.bg_fill = theme.surface_hover;
     open.weak_bg_fill = theme.surface_hover;
-    open.bg_stroke = Stroke::new(1.0_f32, theme.border);
+    open.bg_stroke = Stroke::new(1.0_f32, theme.border_strong);
     open.fg_stroke = Stroke::new(1.0_f32, theme.text);
     open.corner_radius = radius;
     visuals.widgets.open = open;
@@ -220,6 +259,8 @@ pub fn install(ctx: &egui::Context, theme: &Theme) {
     style.spacing.interact_size.y = 26.0;
     style.spacing.window_margin = Margin::same(16);
     style.spacing.menu_margin = Margin::same(8);
+    style.spacing.scroll.floating = true;
+    style.spacing.scroll.bar_width = 8.0;
     style.text_styles = [
         (TextStyle::Body, FontId::proportional(13.5)),
         (TextStyle::Button, FontId::proportional(13.5)),
@@ -243,9 +284,14 @@ mod tests {
         assert!(theme.dark);
         assert_eq!(theme.window_bg, rgb(scheme.background));
         assert_ne!(theme.bar_bg, theme.window_bg);
-        // motty's ladder: tab < tabHover < tabActive
-        assert!(luminance(rgb_of(theme.tab_active)) > luminance(rgb_of(theme.tab_hover)));
-        assert!(luminance(rgb_of(theme.tab_hover)) > luminance(rgb_of(theme.tab)));
+        // The tab strip is a ladder above the terminal; the active tab is the
+        // terminal background itself (it joins the grid) and hover sits above rest.
+        assert!(luminance(rgb_of(theme.bar_bg)) > luminance(rgb_of(theme.window_bg)));
+        assert!(luminance(rgb_of(theme.tab_hover)) > luminance(rgb_of(theme.bar_bg)));
+        assert_eq!(theme.tab_active, theme.window_bg);
+        // dialogs sit above the tab strip, controls above dialogs
+        assert!(luminance(rgb_of(theme.surface)) > luminance(rgb_of(theme.bar_bg)));
+        assert!(luminance(rgb_of(theme.surface_hover)) > luminance(rgb_of(theme.surface)));
         // the terminal paints the scheme itself, not a hard-coded palette
         assert_eq!(theme.term.background, scheme.background);
         assert_eq!(theme.term.ansi[4], scheme.ansi[4]);
@@ -258,6 +304,8 @@ mod tests {
         assert!(!theme.dark);
         assert!(luminance(rgb_of(theme.window_bg)) > 0.8);
         assert!(luminance(rgb_of(theme.text)) < 0.3);
+        // light chrome shadows the terminal background instead of lifting it
+        assert!(luminance(rgb_of(theme.bar_bg)) < luminance(rgb_of(theme.window_bg)));
     }
 
     #[test]
@@ -266,6 +314,8 @@ mod tests {
             let theme = Theme::from_scheme(&scheme);
             assert_eq!(theme.dark, scheme.is_dark());
             assert_eq!(theme.term.ansi, scheme.ansi);
+            assert_eq!(theme.tab_active, theme.window_bg);
+            assert_ne!(theme.accent, theme.surface);
         }
     }
 }

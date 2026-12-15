@@ -14,6 +14,7 @@ mod canvas;
 mod clipboard;
 mod config;
 mod drag;
+mod icons;
 mod layout;
 mod logs;
 mod pointer;

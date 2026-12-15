@@ -20,16 +20,18 @@ use winit::window::Window;
 use crate::canvas::Canvas;
 use crate::config;
 use crate::drag::{Point, Rect, WindowArea};
+use crate::icons::{self, Icon};
 use crate::layout::{self, Direction, Layout, Orientation};
 use crate::logs;
 use crate::session::{Identity, Session};
 use crate::term::CellData;
+use crate::theme::Theme;
 
 /// Height of the tab bar in logical pixels.
-pub(crate) const BAR_HEIGHT: f32 = 38.0;
+pub(crate) const BAR_HEIGHT: f32 = 46.0;
 const FONT_SIZE: f32 = 14.0;
 /// Height of the per-pane status bar in logical pixels (design D16).
-const STATUS_HEIGHT: f32 = 18.0;
+const STATUS_HEIGHT: f32 = 26.0;
 
 static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_PANE_ID: AtomicU64 = AtomicU64::new(1);
@@ -111,6 +113,51 @@ impl TabSource {
                 }),
         }
     }
+}
+
+/// What sort of session a tab holds — picks the glyph in the tab strip.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabKind {
+    Local,
+    Cluster,
+    Logs,
+}
+
+impl TabKind {
+    fn icon(self) -> Icon {
+        match self {
+            TabKind::Local => Icon::Terminal,
+            TabKind::Cluster => Icon::Cluster,
+            TabKind::Logs => Icon::Logs,
+        }
+    }
+}
+
+/// One tab as the tab strip needs to see it.
+#[derive(Clone)]
+struct TabChip {
+    id: u64,
+    name: String,
+    namespace: Option<String>,
+    color: Option<egui::Color32>,
+    kind: TabKind,
+}
+
+/// One pane's identity as the status strip needs to see it.
+#[derive(Clone)]
+struct StatusInfo {
+    pane_id: u64,
+    /// Top-left corner and width of the strip, in egui points.
+    pos: egui::Pos2,
+    width: f32,
+    name: String,
+    context: Option<String>,
+    namespace: Option<String>,
+    kubectl: Option<String>,
+    color: Option<egui::Color32>,
+    focused: bool,
+    index: usize,
+    count: usize,
 }
 
 fn leaf_index(layout: &Layout, target: u64) -> Option<usize> {
@@ -509,7 +556,15 @@ impl ImportDialog {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    Appearance,
+    Kubectl,
+    Terminal,
+}
+
 struct SettingsDialog {
+    tab: SettingsTab,
     theme: String,
     version: String,
     font: String,
@@ -524,6 +579,7 @@ impl SettingsDialog {
     fn new() -> SettingsDialog {
         let config = config::load_config();
         SettingsDialog {
+            tab: SettingsTab::Appearance,
             theme: config
                 .theme
                 .clone()
@@ -604,6 +660,8 @@ pub(crate) struct WindowState {
     settings: Option<SettingsDialog>,
     logs: Option<LogDialog>,
     new_tab: bool,
+    /// The keyboard-shortcut cheat sheet is open.
+    help: bool,
     /// The drop happened in another window, so egui never saw the button release.
     cancel_pointer: bool,
     /// Last pointer position in client-area physical pixels.
@@ -670,6 +728,7 @@ impl WindowState {
             settings: None,
             logs: None,
             new_tab: false,
+            help: false,
             cancel_pointer: false,
             cursor: None,
             drag: None,
@@ -677,7 +736,21 @@ impl WindowState {
             theme,
         };
         state.update_layout();
+        if let Ok(icon) =
+            winit::window::Icon::from_rgba(icons::app_icon_rgba(&state.theme, 64), 64, 64)
+        {
+            state.window.set_window_icon(Some(icon));
+        }
         Ok(state)
+    }
+
+    /// True while a modal dialog owns the window (keys, clicks and wheel go to it).
+    fn modal_open(&self) -> bool {
+        self.new_tab
+            || self.help
+            || self.logs.is_some()
+            || self.import.is_some()
+            || self.settings.is_some()
     }
 
     /// The client area and tab-bar height in physical pixels, for drag hit testing.
@@ -710,11 +783,11 @@ impl WindowState {
     }
 
     fn splitter_px(&self) -> i32 {
-        ((3.0 * self.window.scale_factor() as f32).round() as i32).max(1)
+        ((5.0 * self.window.scale_factor() as f32).round() as i32).max(1)
     }
 
     fn scrollbar_width(&self) -> i32 {
-        ((6.0 * self.window.scale_factor() as f32).round() as i32).max(2)
+        ((7.0 * self.window.scale_factor() as f32).round() as i32).max(2)
     }
 
     fn scrollbar_margin(&self) -> i32 {
@@ -1194,6 +1267,9 @@ impl WindowState {
     /// Left button in the terminal area: divider drag, scrollbar drag, or pane focus
     /// plus the start of a text selection.
     pub(crate) fn mouse_pressed(&mut self) {
+        if self.modal_open() {
+            return;
+        }
         let Some(cursor) = self.cursor else {
             return;
         };
@@ -1451,6 +1527,9 @@ impl WindowState {
     /// Mouse wheel over the terminal scrolls the pane under the pointer, falling
     /// back to the focused pane when the pointer is outside every pane.
     pub(crate) fn scroll_at_pointer(&mut self, lines: isize) {
+        if self.modal_open() {
+            return;
+        }
         let active = self.active;
         let content = self.content_rect();
         let gap = self.splitter_px();
@@ -1479,6 +1558,8 @@ impl WindowState {
     pub(crate) fn paint(&mut self, ghost: Option<Ghost>) -> Option<WindowAction> {
         self.update_layout();
         self.pump();
+        // Decided before the softbuffer borrow so the whole frame agrees on it.
+        let modal_open = self.modal_open();
 
         let content = self.content_rect();
         let gap = self.splitter_px();
@@ -1486,23 +1567,28 @@ impl WindowState {
         let scrollbar_margin = self.scrollbar_margin();
         let status_px = self.status_px();
         let ui_scale = self.window.scale_factor() as f32;
-        let status_bars: Vec<(u64, egui::Pos2, f32, String)> = match self.tabs.get(self.active) {
+        let status_infos: Vec<StatusInfo> = match self.tabs.get(self.active) {
             Some(tab) => {
                 let info = layout::compute(&tab.layout, content, gap);
-                let text = tab.identity.status_line();
+                let count = info.panes.len();
                 info.panes
                     .iter()
-                    .map(|geometry| {
-                        (
-                            geometry.id,
-                            egui::pos2(
-                                geometry.rect.x as f32 / ui_scale,
-                                (geometry.rect.y + geometry.rect.height - status_px) as f32
-                                    / ui_scale,
-                            ),
-                            geometry.rect.width as f32 / ui_scale,
-                            text.clone(),
-                        )
+                    .enumerate()
+                    .map(|(index, geometry)| StatusInfo {
+                        pane_id: geometry.id,
+                        pos: egui::pos2(
+                            geometry.rect.x as f32 / ui_scale,
+                            (geometry.rect.y + geometry.rect.height - status_px) as f32 / ui_scale,
+                        ),
+                        width: geometry.rect.width as f32 / ui_scale,
+                        name: tab.identity.name.clone(),
+                        context: tab.identity.context.clone(),
+                        namespace: tab.identity.namespace.clone(),
+                        kubectl: tab.identity.kubectl.clone(),
+                        color: tab.identity.color.as_deref().and_then(parse_color),
+                        focused: geometry.id == tab.focused_pane,
+                        index,
+                        count,
                     })
                     .collect()
             }
@@ -1529,15 +1615,19 @@ impl WindowState {
             // window never received the release. Clear egui pointer state.
             raw_input.events.push(egui::Event::PointerGone);
         }
-        let titles: Vec<(u64, String, Option<egui::Color32>)> = self
+        let chips: Vec<TabChip> = self
             .tabs
             .iter()
-            .map(|tab| {
-                (
-                    tab.id,
-                    tab.identity.tab_label(),
-                    tab.identity.color.as_deref().and_then(parse_color),
-                )
+            .map(|tab| TabChip {
+                id: tab.id,
+                name: tab.identity.name.clone(),
+                namespace: tab.identity.namespace.clone(),
+                color: tab.identity.color.as_deref().and_then(parse_color),
+                kind: match &tab.source {
+                    TabSource::Local => TabKind::Local,
+                    TabSource::Connection(_) => TabKind::Cluster,
+                    TabSource::Logs { .. } => TabKind::Logs,
+                },
             })
             .collect();
         let active = self.active;
@@ -1549,6 +1639,7 @@ impl WindowState {
         let mut open_settings = false;
         let mut open_logs = false;
         let mut open_new_tab = false;
+        let mut open_help = false;
         let mut settings_download: Option<String> = None;
         let mut settings_set_default: Option<String> = None;
         let mut settings_save_config = false;
@@ -1563,345 +1654,81 @@ impl WindowState {
         let mut settings_dialog = self.settings.take();
         let mut import_submit: Option<(String, String, String, String, String, String)> = None;
         let mut import_cancel = false;
+        let mut new_tab_cancel = false;
+        let mut close_help = false;
         let theme = self.theme.clone();
         let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
             egui::Area::new(egui::Id::new("tab-bar"))
                 .fixed_pos(egui::pos2(0.0, 0.0))
                 .show(ui.ctx(), |ui| {
-                    let actions = paint_tab_bar(ui, &titles, active, &theme);
-                    switched = actions.switched;
-                    drag_start = actions.drag_start;
-                    close_tab = actions.close_tab;
-                    open_new_tab = actions.open_new_tab;
-                    open_import = actions.open_import;
-                    open_logs = actions.open_logs;
-                    open_settings = actions.open_settings;
+                    let actions = paint_tab_bar(ui, &chips, active, &theme);
+                    if !modal_open {
+                        switched = actions.switched;
+                        drag_start = actions.drag_start;
+                        close_tab = actions.close_tab;
+                        open_new_tab = actions.open_new_tab;
+                        open_import = actions.open_import;
+                        open_logs = actions.open_logs;
+                        open_settings = actions.open_settings;
+                        open_help = actions.open_help;
+                    }
                 });
-            for (pane_id, pos, width, text) in status_bars.iter() {
-                egui::Area::new(egui::Id::new(("pane-status", *pane_id)))
-                    .fixed_pos(*pos)
+            for info in status_infos.iter() {
+                egui::Area::new(egui::Id::new(("pane-status", info.pane_id)))
+                    .fixed_pos(info.pos)
                     .interactable(false)
                     .show(ui.ctx(), |ui| {
-                        ui.set_width(*width);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(text.as_str())
-                                    .size(11.0)
-                                    .color(theme.muted),
-                            )
-                            .truncate(),
-                        );
+                        paint_status_bar(ui, info, &theme);
                     });
             }
             if self.new_tab {
-                egui::Window::new("新建标签")
-                    .collapsible(false)
-                    .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                    .show(ui.ctx(), |ui| {
-                        if ui.button("本地终端").clicked() {
-                            new_tab_choice = Some(None);
-                        }
-                        for (index, connection) in connections.iter().enumerate() {
-                            let label = match config::kubeconfig_context_namespace(connection).1 {
-                                Some(namespace) => {
-                                    format!("{} · {namespace}", connection.file.name)
-                                }
-                                None => connection.file.name.clone(),
-                            };
-                            if ui.button(label).clicked() {
-                                new_tab_choice = Some(Some(index));
-                            }
-                        }
-                        if connections.is_empty() {
-                            ui.label("还没有连接，先用「导入」加入一个 kubeconfig");
-                        }
-                    });
+                let actions = new_tab_dialog(ui.ctx(), &connections, &theme);
+                if let Some(choice) = actions.choice {
+                    new_tab_choice = Some(choice);
+                }
+                if actions.cancel {
+                    new_tab_cancel = true;
+                }
+                if actions.open_import {
+                    open_import = true;
+                }
             }
             if let Some(dialog) = log_dialog.as_mut() {
-                egui::Window::new("日志面板")
-                    .collapsible(false)
-                    .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                    .default_width(380.0)
-                    .show(ui.ctx(), |ui| {
-                        ui.label("连接");
-                        ui.horizontal_wrapped(|ui| {
-                            for (index, connection) in connections.iter().enumerate() {
-                                let previous = dialog.connection_index;
-                                let clicked = ui
-                                    .selectable_value(
-                                        &mut dialog.connection_index,
-                                        index,
-                                        connection.file.name.as_str(),
-                                    )
-                                    .clicked();
-                                if clicked && dialog.connection_index != previous {
-                                    dialog.namespace = default_log_namespace(connection);
-                                    dialog.pods.clear();
-                                    dialog.pod.clear();
-                                    dialog.error = None;
-                                    log_reload =
-                                        Some((dialog.connection_index, dialog.namespace.clone()));
-                                }
-                            }
-                        });
-                        if connections.is_empty() {
-                            ui.label("还没有连接，先用「导入」加入一个 kubeconfig");
-                        }
-                        ui.label("namespace");
-                        ui.horizontal(|ui| {
-                            ui.text_edit_singleline(&mut dialog.namespace);
-                            if ui.button("加载 pods").clicked() {
-                                log_reload = Some((
-                                    dialog.connection_index,
-                                    dialog.namespace.trim().to_string(),
-                                ));
-                            }
-                        });
-                        ui.label("pod（跟随它的 workload selector，重建后继续）");
-                        if dialog.loading {
-                            ui.label("正在加载 pod 列表…");
-                        } else if dialog.pods.is_empty() {
-                            ui.label("没有 pod（选择连接和 namespace 后点「加载 pods」）");
-                        } else {
-                            ui.horizontal(|ui| {
-                                ui.label("过滤");
-                                ui.text_edit_singleline(&mut dialog.filter);
-                            });
-                            let filter = dialog.filter.to_ascii_lowercase();
-                            let matching: Vec<&logs::PodSummary> = dialog
-                                .pods
-                                .iter()
-                                .filter(|pod| {
-                                    filter.is_empty()
-                                        || pod.name.to_ascii_lowercase().contains(&filter)
-                                })
-                                .collect();
-                            if matching.is_empty() {
-                                ui.label("没有匹配的 pod");
-                            } else {
-                                egui::ScrollArea::vertical()
-                                    .max_height(180.0)
-                                    .show(ui, |ui| {
-                                        for pod in matching {
-                                            let label = if pod.phase.is_empty() {
-                                                pod.name.clone()
-                                            } else {
-                                                format!("{} ({})", pod.name, pod.phase)
-                                            };
-                                            ui.selectable_value(
-                                                &mut dialog.pod,
-                                                pod.name.clone(),
-                                                label,
-                                            );
-                                        }
-                                    });
-                            }
-                        }
-                        let selected_containers = dialog
-                            .pods
-                            .iter()
-                            .find(|pod| pod.name == dialog.pod)
-                            .map(|pod| pod.containers.clone())
-                            .unwrap_or_default();
-                        if !dialog.container.is_empty()
-                            && !selected_containers.contains(&dialog.container)
-                        {
-                            dialog.container.clear();
-                        }
-                        if selected_containers.len() > 1 {
-                            ui.label("container");
-                            ui.horizontal_wrapped(|ui| {
-                                ui.selectable_value(
-                                    &mut dialog.container,
-                                    String::new(),
-                                    "(默认/第一个)",
-                                );
-                                for container in &selected_containers {
-                                    ui.selectable_value(
-                                        &mut dialog.container,
-                                        container.clone(),
-                                        container.as_str(),
-                                    );
-                                }
-                            });
-                        } else if let Some(container) = selected_containers.first() {
-                            ui.label(format!("container：{container}"));
-                        }
-                        if let Some(error) = &dialog.error {
-                            ui.colored_label(theme.danger, error);
-                        }
-                        ui.horizontal(|ui| {
-                            let can_open = !dialog.pod.trim().is_empty() && !dialog.loading;
-                            if ui
-                                .add_enabled(can_open, egui::Button::new("打开"))
-                                .clicked()
-                            {
-                                log_submit = Some((
-                                    dialog.connection_index,
-                                    dialog.namespace.clone(),
-                                    dialog.pod.clone(),
-                                    dialog.container.clone(),
-                                ));
-                            }
-                            if ui.button("取消").clicked() {
-                                log_cancel = true;
-                            }
-                        });
-                    });
+                let actions = log_dialog_ui(ui.ctx(), dialog, &connections, &theme);
+                log_reload = actions.reload;
+                log_cancel = actions.cancel;
+                if actions.submit {
+                    log_submit = Some((
+                        dialog.connection_index,
+                        dialog.namespace.clone(),
+                        dialog.pod.clone(),
+                        dialog.container.clone(),
+                    ));
+                }
             }
             if let Some(dialog) = import_dialog.as_mut() {
-                egui::Window::new("导入 kubeconfig")
-                    .collapsible(false)
-                    .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                    .show(ui.ctx(), |ui| {
-                        ui.label("名称（显示在 tab 上）");
-                        ui.text_edit_singleline(&mut dialog.name);
-                        ui.label("kubeconfig 文件路径");
-                        ui.text_edit_singleline(&mut dialog.path);
-                        ui.label("context（留空 = 不指定）");
-                        ui.text_edit_singleline(&mut dialog.context);
-                        ui.label("namespace（留空 = kubeconfig 自带）");
-                        ui.text_edit_singleline(&mut dialog.namespace);
-                        ui.label("kubectl 版本（留空 = 全局默认，如 1.34）");
-                        ui.text_edit_singleline(&mut dialog.kubectl);
-                        ui.label("标签颜色（如 #ff8800 或 red，留空 = 无）");
-                        ui.text_edit_singleline(&mut dialog.color);
-                        if let Some(error) = &dialog.error {
-                            ui.colored_label(theme.danger, error);
-                        }
-                        ui.horizontal(|ui| {
-                            if ui.button("导入并打开").clicked() {
-                                import_submit = Some((
-                                    dialog.name.clone(),
-                                    dialog.path.clone(),
-                                    dialog.context.clone(),
-                                    dialog.namespace.clone(),
-                                    dialog.kubectl.clone(),
-                                    dialog.color.clone(),
-                                ));
-                            }
-                            if ui.button("取消").clicked() {
-                                import_cancel = true;
-                            }
-                        });
-                    });
+                let actions = import_dialog_ui(ui.ctx(), dialog, &theme);
+                import_cancel = actions.cancel;
+                if actions.submit {
+                    import_submit = Some((
+                        dialog.name.clone(),
+                        dialog.path.clone(),
+                        dialog.context.clone(),
+                        dialog.namespace.clone(),
+                        dialog.kubectl.clone(),
+                        dialog.color.clone(),
+                    ));
+                }
             }
             if let Some(dialog) = settings_dialog.as_mut() {
-                egui::Window::new("设置")
-                    .collapsible(false)
-                    .default_width(430.0)
-                    .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                    .show(ui.ctx(), |ui| {
-                        ui.label(egui::RichText::new("配色").strong());
-                        let schemes = crate::schemes::all();
-                        let current_name = schemes
-                            .iter()
-                            .find(|scheme| scheme.id == dialog.theme)
-                            .map(|scheme| scheme.name.clone())
-                            .unwrap_or_else(|| dialog.theme.clone());
-                        egui::ComboBox::from_id_salt("theme-picker")
-                            .selected_text(current_name)
-                            .width(240.0)
-                            .show_ui(ui, |ui| {
-                                for scheme in &schemes {
-                                    ui.selectable_value(
-                                        &mut dialog.theme,
-                                        scheme.id.clone(),
-                                        scheme.name.as_str(),
-                                    );
-                                }
-                            });
-                        ui.label(
-                            egui::RichText::new("界面颜色随终端配色派生；保存后重启生效")
-                                .small()
-                                .color(theme.muted),
-                        );
-                        ui.add_space(10.0);
-
-                        ui.label(egui::RichText::new("kubectl").strong());
-                        ui.add_space(2.0);
-                        let configured_default = config::load_config().default_kubectl.clone();
-                        let current = configured_default
-                            .clone()
-                            .unwrap_or_else(|| "自动（最新已安装）".into());
-                        ui.label(
-                            egui::RichText::new(format!("默认版本：{current}")).color(theme.muted),
-                        );
-                        let installed = config::kubectl_versions();
-                        if installed.is_empty() {
-                            ui.label(egui::RichText::new("还没有安装 kubectl").color(theme.muted));
-                        }
-                        for version in &installed {
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(version).monospace());
-                                if configured_default.as_deref() == Some(version.as_str()) {
-                                    ui.label(egui::RichText::new("默认").color(theme.muted));
-                                } else if ui.button("设为默认").clicked() {
-                                    settings_set_default = Some(version.clone());
-                                }
-                            });
-                        }
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut dialog.version)
-                                    .hint_text("版本号，例如 1.34.2")
-                                    .desired_width(200.0),
-                            );
-                            let can_download = !dialog.loading && !dialog.version.trim().is_empty();
-                            if ui
-                                .add_enabled(
-                                    can_download,
-                                    egui::Button::new(if dialog.loading {
-                                        "下载中…"
-                                    } else {
-                                        "下载"
-                                    }),
-                                )
-                                .clicked()
-                            {
-                                settings_download = Some(dialog.version.trim().to_string());
-                            }
-                        });
-                        if let Some(message) = &dialog.message {
-                            ui.colored_label(theme.success, message);
-                        }
-                        if let Some(error) = &dialog.error {
-                            ui.colored_label(theme.danger, error);
-                        }
-
-                        ui.add_space(10.0);
-                        ui.separator();
-                        ui.add_space(8.0);
-
-                        ui.label(egui::RichText::new("终端字体").strong());
-                        ui.add(
-                            egui::TextEdit::singleline(&mut dialog.font)
-                                .hint_text("留空使用内嵌字体")
-                                .desired_width(f32::INFINITY),
-                        );
-                        ui.label(
-                            egui::RichText::new("自定义字体文件路径；保存后重启生效")
-                                .small()
-                                .color(theme.muted),
-                        );
-                        ui.add_space(8.0);
-                        ui.label(egui::RichText::new("kubectl 下载镜像").strong());
-                        ui.add(
-                            egui::TextEdit::singleline(&mut dialog.mirror)
-                                .hint_text("默认 https://dl.k8s.io")
-                                .desired_width(f32::INFINITY),
-                        );
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("保存配置").clicked() {
-                                settings_save_config = true;
-                            }
-                            if ui.button("关闭").clicked() {
-                                settings_close = true;
-                            }
-                        });
-                    });
+                let actions = settings_dialog_ui(ui.ctx(), dialog, &theme);
+                settings_download = actions.download;
+                settings_set_default = actions.set_default;
+                settings_save_config = actions.save;
+                settings_close = actions.close;
+            }
+            if self.help && help_dialog_ui(ui.ctx(), &theme) {
+                close_help = true;
             }
             if let Some(ghost) = ghost.as_ref() {
                 egui::Area::new(egui::Id::new("drag-ghost"))
@@ -1929,12 +1756,11 @@ impl WindowState {
         // renderer only blends non-transparent shapes, so nothing else clears the tab
         // bar. Without this, removed tabs and the drag ghost stay painted there.
         let clear = bar_px.min(h) * w;
-        let rgba = |c: egui::Color32| [c.r(), c.g(), c.b(), 255];
-        bytes[..clear].fill(rgba(theme.bar_bg));
+        bytes[..clear].fill(bgra(theme.bar_bg));
 
         // Terminal panes first, then dividers, scrollbars and the focus outline, then
         // egui on top.
-        let mut divider_rects: Vec<Rect> = Vec::new();
+        let mut divider_rects: Vec<(Rect, Orientation)> = Vec::new();
         let mut status_rects: Vec<Rect> = Vec::new();
         let mut scrollbar_rects: Vec<(Rect, Rect)> = Vec::new();
         let mut focused_rect: Option<Rect> = None;
@@ -1970,19 +1796,52 @@ impl WindowState {
                 }
             }
             for divider in &info.dividers {
-                divider_rects.push(divider.rect);
+                divider_rects.push((divider.rect, divider.orientation));
             }
             focused_rect = info.pane(tab.focused_pane);
         }
+        let pointer = self.cursor.map(|(x, y)| Point {
+            x: x.round() as i32,
+            y: y.round() as i32,
+        });
+        let split_dragging = matches!(self.drag, Some(PointerDrag::Split(_)));
         for rect in status_rects {
-            fill_rect(bytes, w, h, rect, rgba(theme.status_bg));
+            fill_rect(bytes, w, h, rect, bgra(theme.status_bg));
         }
-        for rect in divider_rects {
-            fill_rect(bytes, w, h, rect, rgba(theme.divider));
+        for (rect, orientation) in divider_rects {
+            // The gap stays terminal-coloured and carries a small rounded grip.
+            fill_rect(bytes, w, h, rect, bgra(theme.window_bg));
+            let grip = divider_grip(rect, orientation, ppp);
+            let hot = split_dragging || pointer.map(|p| rect.contains(p)).unwrap_or(false);
+            fill_round_rect(
+                bytes,
+                w,
+                h,
+                grip,
+                1.5 * ppp,
+                bgra(if hot {
+                    theme.accent
+                } else {
+                    theme.border_strong
+                }),
+            );
         }
         for (track, thumb) in scrollbar_rects {
-            fill_rect(bytes, w, h, track, rgba(theme.scrollbar_track));
-            fill_rect(bytes, w, h, thumb, rgba(theme.scrollbar_thumb));
+            let hot = pointer.map(|p| track.contains(p)).unwrap_or(false);
+            let radius = scrollbar_width as f32 / 2.0;
+            fill_round_rect(bytes, w, h, track, radius, bgra(theme.scrollbar_track));
+            fill_round_rect(
+                bytes,
+                w,
+                h,
+                thumb,
+                radius.min(thumb.width as f32 / 2.0),
+                bgra(if hot {
+                    theme.scrollbar_thumb_hover
+                } else {
+                    theme.scrollbar_thumb
+                }),
+            );
         }
         if let Some(rect) = focused_rect {
             if self
@@ -1991,7 +1850,15 @@ impl WindowState {
                 .map(|tab| tab.panes.len() > 1)
                 .unwrap_or(false)
             {
-                draw_border(bytes, w, h, rect, 2, rgba(theme.accent));
+                stroke_round_rect_inside(
+                    bytes,
+                    w,
+                    h,
+                    rect,
+                    9.0 * ppp,
+                    2.0 * ppp,
+                    bgra(theme.accent),
+                );
             }
         }
         let mut buffer_ref = BufferMutRef::new(bytes, w, h);
@@ -2036,6 +1903,10 @@ impl WindowState {
         if open_new_tab {
             self.new_tab = true;
         }
+        if new_tab_cancel {
+            self.new_tab = false;
+            urgent = true;
+        }
         if let Some(choice) = new_tab_choice {
             self.new_tab = false;
             urgent = true;
@@ -2043,6 +1914,14 @@ impl WindowState {
                 Some(index) => self.open_tab(Open::Connection(index)),
                 None => self.open_tab(Open::Local),
             }
+        }
+        if open_help {
+            self.help = true;
+            urgent = true;
+        }
+        if close_help {
+            self.help = false;
+            urgent = true;
         }
         if open_settings {
             self.settings = Some(SettingsDialog::new());
@@ -2326,6 +2205,11 @@ impl WindowState {
         if event.state != ElementState::Pressed {
             return;
         }
+        // A modal dialog owns the keyboard (egui sees the event too and closes
+        // the dialog on Escape); no shortcut may leak to the terminal behind it.
+        if self.modal_open() {
+            return;
+        }
         // A focused egui text field owns the keyboard; otherwise typing into a
         // dialog (e.g. a kubectl version) also leaked the characters into the
         // terminal behind it.
@@ -2546,8 +2430,13 @@ fn blit_pane(dst: &mut [[u8; 4]], dst_w: usize, dst_h: usize, rect: Rect, canvas
     for y in 0..height {
         let src_start = y * canvas.width;
         let dst_start = (y0 + y) * dst_w + x0;
-        dst[dst_start..dst_start + width]
-            .copy_from_slice(&canvas.pixels()[src_start..src_start + width]);
+        let src = &canvas.pixels()[src_start..src_start + width];
+        let dst_row = &mut dst[dst_start..dst_start + width];
+        // The canvas keeps RGB; the window buffer is BGRA (softbuffer + the egui
+        // software renderer's ColorFieldOrder::Bgra). Swizzle on the way in.
+        for (to, from) in dst_row.iter_mut().zip(src.iter()) {
+            *to = [from[2], from[1], from[0], from[3]];
+        }
     }
 }
 
@@ -2568,63 +2457,116 @@ fn fill_rect(dst: &mut [[u8; 4]], dst_w: usize, dst_h: usize, rect: Rect, color:
     }
 }
 
-fn draw_border(
+/// The window buffer is BGRA (softbuffer + the egui software renderer is told
+/// `ColorFieldOrder::Bgra`), so raw pixel fills need the channels in that order.
+fn bgra(color: egui::Color32) -> [u8; 4] {
+    [color.b(), color.g(), color.r(), 255]
+}
+
+/// Signed distance from a point to a rounded rectangle: negative inside.
+fn round_rect_sd(px: f32, py: f32, rect: Rect, radius: f32) -> f32 {
+    let hw = rect.width as f32 / 2.0;
+    let hh = rect.height as f32 / 2.0;
+    let r = radius.max(0.0).min(hw).min(hh);
+    let qx = (px - (rect.x as f32 + hw)).abs() - (hw - r);
+    let qy = (py - (rect.y as f32 + hh)).abs() - (hh - r);
+    (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+fn blend_pixel(dst: &mut [u8; 4], src: [u8; 4], coverage: f32) {
+    let a = coverage.clamp(0.0, 1.0);
+    if a <= 0.0 {
+        return;
+    }
+    if a >= 1.0 {
+        dst.copy_from_slice(&src);
+        return;
+    }
+    for channel in 0..3 {
+        dst[channel] = (dst[channel] as f32 * (1.0 - a) + src[channel] as f32 * a).round() as u8;
+    }
+    dst[3] = 255;
+}
+
+/// Anti-aliased rounded rectangle fill on the raw pixel buffer.
+fn fill_round_rect(
     dst: &mut [[u8; 4]],
     dst_w: usize,
     dst_h: usize,
     rect: Rect,
-    thickness: i32,
+    radius: f32,
     color: [u8; 4],
 ) {
-    let t = thickness.max(1);
-    fill_rect(
-        dst,
-        dst_w,
-        dst_h,
-        Rect {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: t,
+    if rect.width <= 0 || rect.height <= 0 {
+        return;
+    }
+    let x0 = (rect.x - 1).max(0) as usize;
+    let y0 = (rect.y - 1).max(0) as usize;
+    let x1 = ((rect.x + rect.width + 1).min(dst_w as i32)).max(0) as usize;
+    let y1 = ((rect.y + rect.height + 1).min(dst_h as i32)).max(0) as usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let sd = round_rect_sd(x as f32 + 0.5, y as f32 + 0.5, rect, radius);
+            let coverage = 0.5 - sd;
+            if coverage > 0.0 {
+                blend_pixel(&mut dst[y * dst_w + x], color, coverage);
+            }
+        }
+    }
+}
+
+/// Anti-aliased rounded outline that stays inside `rect` (the focus ring).
+fn stroke_round_rect_inside(
+    dst: &mut [[u8; 4]],
+    dst_w: usize,
+    dst_h: usize,
+    rect: Rect,
+    radius: f32,
+    thickness: f32,
+    color: [u8; 4],
+) {
+    if rect.width <= 0 || rect.height <= 0 || thickness <= 0.0 {
+        return;
+    }
+    let x0 = rect.x.max(0) as usize;
+    let y0 = rect.y.max(0) as usize;
+    let x1 = ((rect.x + rect.width).min(dst_w as i32)).max(0) as usize;
+    let y1 = ((rect.y + rect.height).min(dst_h as i32)).max(0) as usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let sd = round_rect_sd(x as f32 + 0.5, y as f32 + 0.5, rect, radius);
+            let outer = (0.5 - sd).clamp(0.0, 1.0);
+            let inner = (sd + thickness + 0.5).clamp(0.0, 1.0);
+            let coverage = outer * inner;
+            if coverage > 0.0 {
+                blend_pixel(&mut dst[y * dst_w + x], color, coverage);
+            }
+        }
+    }
+}
+
+/// The little rounded handle in the middle of a split divider.
+fn divider_grip(rect: Rect, orientation: Orientation, scale: f32) -> Rect {
+    let short = rect.width.min(rect.height).max(1);
+    let thickness = ((3.0 * scale).round() as i32).max(2).min(short);
+    let length = ((44.0 * scale).round() as i32).min(match orientation {
+        Orientation::Horizontal => rect.height,
+        Orientation::Vertical => rect.width,
+    });
+    match orientation {
+        Orientation::Horizontal => Rect {
+            x: rect.x + (rect.width - thickness) / 2,
+            y: rect.y + (rect.height - length) / 2,
+            width: thickness,
+            height: length,
         },
-        color,
-    );
-    fill_rect(
-        dst,
-        dst_w,
-        dst_h,
-        Rect {
-            x: rect.x,
-            y: rect.y + rect.height - t,
-            width: rect.width,
-            height: t,
+        Orientation::Vertical => Rect {
+            x: rect.x + (rect.width - length) / 2,
+            y: rect.y + (rect.height - thickness) / 2,
+            width: length,
+            height: thickness,
         },
-        color,
-    );
-    fill_rect(
-        dst,
-        dst_w,
-        dst_h,
-        Rect {
-            x: rect.x,
-            y: rect.y,
-            width: t,
-            height: rect.height,
-        },
-        color,
-    );
-    fill_rect(
-        dst,
-        dst_w,
-        dst_h,
-        Rect {
-            x: rect.x + rect.width - t,
-            y: rect.y,
-            width: t,
-            height: rect.height,
-        },
-        color,
-    );
+    }
 }
 
 /// Where the active index lands after removing `removed` when `remaining` tabs
@@ -2641,6 +2583,1380 @@ fn active_after_removal(active: usize, removed: usize, remaining: usize) -> usiz
     }
 }
 
+fn phase_color(theme: &Theme, phase: &str) -> egui::Color32 {
+    match phase.to_ascii_lowercase().as_str() {
+        "running" => theme.success,
+        "pending" | "containercreating" | "podinitializing" => theme.warning,
+        "failed" | "error" | "crashloopbackoff" | "imagepullbackoff" => theme.danger,
+        "succeeded" | "completed" => theme.accent,
+        _ => theme.muted,
+    }
+}
+
+/// One pod row in the log picker: phase dot, pod name, phase badge, container count.
+fn pod_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    pod: &logs::PodSummary,
+    selected: bool,
+) -> egui::Response {
+    use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::click());
+    let hot = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.1);
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(8),
+            Theme::alpha(theme.accent, if theme.dark { 36 } else { 26 }),
+        );
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(8),
+            Stroke::new(1.0_f32, theme.accent),
+            egui::StrokeKind::Inside,
+        );
+    } else if hot > 0.0 {
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(8),
+            Theme::alpha(theme.surface_hover, (hot * 255.0) as u8),
+        );
+    }
+    let phase = phase_color(theme, &pod.phase);
+    painter.circle_filled(Pos2::new(rect.left() + 15.0, rect.center().y), 3.5, phase);
+    let name_clip = Rect::from_min_max(
+        Pos2::new(rect.left() + 28.0, rect.top()),
+        Pos2::new(rect.right() - 150.0, rect.bottom()),
+    );
+    painter.with_clip_rect(name_clip).text(
+        Pos2::new(rect.left() + 28.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        pod.name.as_str(),
+        FontId::monospace(12.5),
+        theme.text,
+    );
+    let mut right = rect.right() - 10.0;
+    if !pod.phase.is_empty() {
+        let galley = painter.layout_no_wrap(pod.phase.clone(), FontId::proportional(10.5), phase);
+        let badge_w = galley.size().x + 16.0;
+        let badge_rect = Rect::from_min_size(
+            Pos2::new(right - badge_w, rect.center().y - 10.0),
+            Vec2::new(badge_w, 20.0),
+        );
+        painter.rect_filled(badge_rect, CornerRadius::same(5), Theme::alpha(phase, 34));
+        painter.text(
+            badge_rect.center(),
+            Align2::CENTER_CENTER,
+            pod.phase.as_str(),
+            FontId::proportional(10.5),
+            phase,
+        );
+        right = badge_rect.left() - 8.0;
+    }
+    if pod.containers.len() > 1 {
+        painter.text(
+            Pos2::new(right, rect.center().y),
+            Align2::RIGHT_CENTER,
+            format!("{} 容器", pod.containers.len()),
+            FontId::proportional(10.5),
+            theme.faint,
+        );
+    }
+    if hot > 0.0 || selected {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+#[derive(Default)]
+struct LogDialogActions {
+    reload: Option<(usize, String)>,
+    submit: bool,
+    cancel: bool,
+}
+
+fn log_dialog_ui(
+    ctx: &egui::Context,
+    dialog: &mut LogDialog,
+    connections: &[config::Connection],
+    theme: &Theme,
+) -> LogDialogActions {
+    let mut actions = LogDialogActions::default();
+    let (_, close) = dialog_shell(
+        ctx,
+        theme,
+        "logs-modal",
+        560.0,
+        Icon::Logs,
+        "日志面板",
+        "选择 pod 并跟随它的日志；重建后继续",
+        |ui| {
+            eyebrow(ui, theme, "连接");
+            ui.add_space(2.0);
+            if connections.is_empty() {
+                notice(
+                    ui,
+                    theme,
+                    Icon::Info,
+                    theme.muted,
+                    "还没有连接。先用右上角的「导入」加入一个 kubeconfig。",
+                );
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    for (index, connection) in connections.iter().enumerate() {
+                        let selected = dialog.connection_index == index;
+                        let color = connection.file.color.as_deref().and_then(parse_color);
+                        if chip(ui, theme, connection.file.name.as_str(), selected, color).clicked()
+                            && !selected
+                        {
+                            dialog.connection_index = index;
+                            dialog.namespace = default_log_namespace(connection);
+                            dialog.pods.clear();
+                            dialog.pod.clear();
+                            dialog.container.clear();
+                            dialog.error = None;
+                            actions.reload = Some((index, dialog.namespace.clone()));
+                        }
+                    }
+                });
+            }
+            ui.add_space(14.0);
+            eyebrow(ui, theme, "namespace");
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                text_field(ui, theme, &mut dialog.namespace, "namespace", 380.0);
+                let can_load = connections.get(dialog.connection_index).is_some();
+                if button(ui, theme, "加载 pods", ButtonKind::Secondary, can_load).clicked() {
+                    actions.reload =
+                        Some((dialog.connection_index, dialog.namespace.trim().to_string()));
+                }
+            });
+            ui.add_space(14.0);
+            eyebrow(ui, theme, "POD");
+            ui.add_space(2.0);
+            if dialog.loading {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(14.0));
+                    ui.label(
+                        egui::RichText::new("正在加载 pod 列表…")
+                            .size(12.0)
+                            .color(theme.muted),
+                    );
+                });
+            } else if dialog.pods.is_empty() {
+                notice(
+                    ui,
+                    theme,
+                    Icon::Info,
+                    theme.muted,
+                    "还没有 pod。选好连接和 namespace 后点「加载 pods」。",
+                );
+            } else {
+                text_field(ui, theme, &mut dialog.filter, "过滤 pod…", 560.0);
+                ui.add_space(4.0);
+                let filter = dialog.filter.to_ascii_lowercase();
+                let matching: Vec<logs::PodSummary> = dialog
+                    .pods
+                    .iter()
+                    .filter(|pod| {
+                        filter.is_empty() || pod.name.to_ascii_lowercase().contains(&filter)
+                    })
+                    .cloned()
+                    .collect();
+                if matching.is_empty() {
+                    notice(ui, theme, Icon::Info, theme.muted, "没有匹配的 pod。");
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("log-pods")
+                        .max_height(190.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for pod in &matching {
+                                if pod_row(ui, theme, pod, dialog.pod == pod.name).clicked() {
+                                    dialog.pod = pod.name.clone();
+                                }
+                                ui.add_space(2.0);
+                            }
+                        });
+                }
+                let selected_containers = dialog
+                    .pods
+                    .iter()
+                    .find(|pod| pod.name == dialog.pod)
+                    .map(|pod| pod.containers.clone())
+                    .unwrap_or_default();
+                if !dialog.container.is_empty() && !selected_containers.contains(&dialog.container)
+                {
+                    dialog.container.clear();
+                }
+                if selected_containers.len() > 1 {
+                    ui.add_space(8.0);
+                    eyebrow(ui, theme, "容器");
+                    ui.horizontal_wrapped(|ui| {
+                        if chip(
+                            ui,
+                            theme,
+                            "默认（第一个）",
+                            dialog.container.is_empty(),
+                            None,
+                        )
+                        .clicked()
+                        {
+                            dialog.container.clear();
+                        }
+                        for container in &selected_containers {
+                            if chip(
+                                ui,
+                                theme,
+                                container.as_str(),
+                                dialog.container == *container,
+                                None,
+                            )
+                            .clicked()
+                            {
+                                dialog.container = container.clone();
+                            }
+                        }
+                    });
+                } else if let Some(container) = selected_containers.first() {
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(format!("容器：{container}"))
+                            .size(11.0)
+                            .color(theme.muted),
+                    );
+                }
+            }
+            if let Some(error) = dialog.error.clone() {
+                ui.add_space(12.0);
+                notice(ui, theme, Icon::Alert, theme.danger, &error);
+            }
+            dialog_rule(ui, theme);
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Esc 取消")
+                        .size(10.5)
+                        .color(theme.faint),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let can_open = !dialog.pod.trim().is_empty() && !dialog.loading;
+                    if button(ui, theme, "打开日志", ButtonKind::Primary, can_open).clicked() {
+                        actions.submit = true;
+                    }
+                    if button(ui, theme, "取消", ButtonKind::Secondary, true).clicked() {
+                        actions.cancel = true;
+                    }
+                });
+            });
+        },
+    );
+    actions.cancel |= close;
+    actions
+}
+
+#[derive(Default)]
+struct SettingsDialogActions {
+    download: Option<String>,
+    set_default: Option<String>,
+    save: bool,
+    close: bool,
+}
+
+/// A tab button for the settings dialog: a soft accent pill when selected.
+fn tab_button(ui: &mut egui::Ui, theme: &Theme, label: &str, selected: bool) -> egui::Response {
+    use egui::{Align2, CornerRadius, FontId, Sense, Vec2};
+    let font = FontId::proportional(12.5);
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        font.clone(),
+        if selected { theme.accent } else { theme.muted },
+    );
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(galley.size().x + 28.0, 30.0), Sense::click());
+    let hot = response.hovered();
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(rect, CornerRadius::same(8), Theme::alpha(theme.accent, 44));
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(8),
+            egui::Stroke::new(1.0_f32, Theme::alpha(theme.accent, 130)),
+            egui::StrokeKind::Inside,
+        );
+    } else if hot {
+        painter.rect_filled(rect, CornerRadius::same(8), theme.surface_hover);
+    }
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        font,
+        if selected {
+            theme.accent
+        } else if hot {
+            theme.text
+        } else {
+            theme.muted
+        },
+    );
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+fn appearance_tab(ui: &mut egui::Ui, dialog: &mut SettingsDialog, theme: &Theme) {
+    let schemes = crate::schemes::all();
+    let gap = 10.0;
+    let width = ui.available_width();
+    let cell = (width - gap) / 2.0;
+    let mut index = 0usize;
+    while index < schemes.len() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for _ in 0..2 {
+                if index >= schemes.len() {
+                    break;
+                }
+                let scheme = &schemes[index];
+                let selected = dialog.theme == scheme.id;
+                if theme_card(ui, theme, cell, scheme, selected).clicked() {
+                    dialog.theme = scheme.id.clone();
+                }
+                index += 1;
+            }
+        });
+        ui.add_space(gap);
+    }
+    ui.add_space(2.0);
+    ui.label(
+        egui::RichText::new("界面颜色由终端配色派生；保存配置后重启生效")
+            .size(11.0)
+            .color(theme.faint),
+    );
+}
+
+fn kubectl_tab(
+    ui: &mut egui::Ui,
+    dialog: &mut SettingsDialog,
+    theme: &Theme,
+    actions: &mut SettingsDialogActions,
+) {
+    eyebrow(ui, theme, "已安装的 kubectl");
+    let configured_default = config::load_config().default_kubectl.clone();
+    let installed = config::kubectl_versions();
+    if installed.is_empty() {
+        ui.add_space(4.0);
+        notice(
+            ui,
+            theme,
+            Icon::Info,
+            theme.muted,
+            "还没有安装 kubectl。在下面填一个版本号下载。",
+        );
+    } else {
+        ui.add_space(4.0);
+        for version in &installed {
+            let is_default = configured_default.as_deref() == Some(version.as_str());
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(version)
+                        .monospace()
+                        .size(13.0)
+                        .color(theme.text),
+                );
+                if is_default {
+                    badge(ui, theme, "默认", theme.success);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if !is_default
+                        && button(ui, theme, "设为默认", ButtonKind::Secondary, true).clicked()
+                    {
+                        actions.set_default = Some(version.clone());
+                    }
+                });
+            });
+            ui.add_space(2.0);
+        }
+    }
+    ui.add_space(16.0);
+    eyebrow(ui, theme, "下载新版本");
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        text_field(ui, theme, &mut dialog.version, "版本号，例如 1.34.2", 260.0);
+        let can_download = !dialog.loading && !dialog.version.trim().is_empty();
+        if button(
+            ui,
+            theme,
+            if dialog.loading {
+                "下载中…"
+            } else {
+                "下载"
+            },
+            ButtonKind::Primary,
+            can_download,
+        )
+        .clicked()
+        {
+            actions.download = Some(dialog.version.trim().to_string());
+        }
+        if dialog.loading {
+            ui.add(egui::Spinner::new().size(14.0));
+        }
+    });
+    ui.add_space(4.0);
+    ui.label(
+        egui::RichText::new("下载到 bin/kubectl/<version>；随后可将其设为默认")
+            .size(11.0)
+            .color(theme.faint),
+    );
+}
+
+fn terminal_tab(ui: &mut egui::Ui, dialog: &mut SettingsDialog, theme: &Theme) {
+    eyebrow(ui, theme, "终端字体");
+    ui.add_space(2.0);
+    let width = ui.available_width();
+    text_field(ui, theme, &mut dialog.font, "留空使用内嵌字体", width);
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if button(
+            ui,
+            theme,
+            "使用内嵌字体",
+            ButtonKind::Ghost,
+            !dialog.font.is_empty(),
+        )
+        .clicked()
+        {
+            dialog.font.clear();
+        }
+        ui.label(
+            egui::RichText::new("自定义字体文件路径；保存后重启生效")
+                .size(11.0)
+                .color(theme.faint),
+        );
+    });
+    ui.add_space(16.0);
+    eyebrow(ui, theme, "kubectl 下载镜像");
+    ui.add_space(2.0);
+    let width = ui.available_width();
+    text_field(
+        ui,
+        theme,
+        &mut dialog.mirror,
+        "默认 https://dl.k8s.io",
+        width,
+    );
+    ui.add_space(4.0);
+    ui.label(
+        egui::RichText::new("可填一个内网镜像地址，留空即使用官方源")
+            .size(11.0)
+            .color(theme.faint),
+    );
+    ui.add_space(16.0);
+    ui.label(
+        egui::RichText::new(format!("配置目录  {}", config::data_dir().display()))
+            .size(11.0)
+            .color(theme.faint),
+    );
+}
+
+fn settings_dialog_ui(
+    ctx: &egui::Context,
+    dialog: &mut SettingsDialog,
+    theme: &Theme,
+) -> SettingsDialogActions {
+    let mut actions = SettingsDialogActions::default();
+    let (_, close) = dialog_shell(
+        ctx,
+        theme,
+        "settings-modal",
+        520.0,
+        Icon::Settings,
+        "设置",
+        "外观、kubectl 与终端",
+        |ui| {
+            ui.horizontal(|ui| {
+                for (tab, label) in [
+                    (SettingsTab::Appearance, "外观"),
+                    (SettingsTab::Kubectl, "kubectl"),
+                    (SettingsTab::Terminal, "终端与网络"),
+                ] {
+                    if tab_button(ui, theme, label, dialog.tab == tab).clicked() {
+                        dialog.tab = tab;
+                    }
+                }
+            });
+            ui.add_space(16.0);
+            match dialog.tab {
+                SettingsTab::Appearance => appearance_tab(ui, dialog, theme),
+                SettingsTab::Kubectl => kubectl_tab(ui, dialog, theme, &mut actions),
+                SettingsTab::Terminal => terminal_tab(ui, dialog, theme),
+            }
+            if let Some(message) = dialog.message.clone() {
+                ui.add_space(12.0);
+                notice(ui, theme, Icon::Check, theme.success, &message);
+            }
+            if let Some(error) = dialog.error.clone() {
+                ui.add_space(12.0);
+                notice(ui, theme, Icon::Alert, theme.danger, &error);
+            }
+            dialog_rule(ui, theme);
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("写入 .kubeterm/config.toml")
+                        .size(10.5)
+                        .color(theme.faint),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if button(ui, theme, "保存配置", ButtonKind::Primary, true).clicked() {
+                        actions.save = true;
+                    }
+                    if button(ui, theme, "关闭", ButtonKind::Secondary, true).clicked() {
+                        actions.close = true;
+                    }
+                });
+            });
+        },
+    );
+    actions.close |= close;
+    actions
+}
+
+fn kbd(ui: &mut egui::Ui, theme: &Theme, keys: &str) {
+    use egui::{CornerRadius, FontId, Sense, Stroke, Vec2};
+    let galley = ui
+        .painter()
+        .layout_no_wrap(keys.to_string(), FontId::monospace(11.0), theme.text);
+    let size = Vec2::new(galley.size().x + 16.0, 22.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(5), theme.window_bg);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(5),
+        Stroke::new(1.0_f32, theme.border_strong),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(
+        egui::Pos2::new(
+            rect.center().x - galley.size().x / 2.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        theme.text,
+    );
+}
+
+fn help_dialog_ui(ctx: &egui::Context, theme: &Theme) -> bool {
+    let shortcuts: [(&str, &str); 12] = [
+        ("Ctrl+Shift+T", "新建本地标签"),
+        ("Ctrl+Shift+W", "关闭当前标签"),
+        ("Ctrl+Tab", "切换到下一个标签"),
+        ("Ctrl+Shift+D / E", "左右分屏 / 上下分屏"),
+        ("Ctrl+Shift+方向键", "移动焦点窗格"),
+        ("Ctrl+Shift+Q", "关闭焦点窗格"),
+        ("Ctrl+Shift+C / V", "复制选区 / 粘贴"),
+        ("Shift+PageUp / PageDown", "翻看回滚历史"),
+        ("双击 / 三击", "选中一个词 / 一整行"),
+        ("拖动标签", "合并到别的窗口，或拖出新窗口"),
+        ("拖动分隔线", "调整窗格大小"),
+        ("滚轮", "滚动指针所在的窗格"),
+    ];
+    let (_, close) = dialog_shell(
+        ctx,
+        theme,
+        "help-modal",
+        560.0,
+        Icon::Keyboard,
+        "快捷键与手势",
+        "常用操作一览",
+        |ui| {
+            egui::Grid::new("help-shortcuts")
+                .num_columns(2)
+                .spacing([18.0, 11.0])
+                .show(ui, |ui| {
+                    for (keys, what) in shortcuts {
+                        kbd(ui, theme, keys);
+                        ui.label(egui::RichText::new(what).size(12.5).color(theme.muted));
+                        ui.end_row();
+                    }
+                });
+            dialog_rule(ui, theme);
+            ui.label(
+                egui::RichText::new("Esc 关闭")
+                    .size(10.5)
+                    .color(theme.faint),
+            );
+        },
+    );
+    close
+}
+
+// ---------------------------------------------------------------------------
+// Dialog kit
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ButtonKind {
+    Primary,
+    Secondary,
+    Ghost,
+}
+
+fn hairline(ui: &mut egui::Ui, theme: &Theme) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width().max(1.0), 1.0),
+        egui::Sense::hover(),
+    );
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        egui::Stroke::new(1.0_f32, theme.divider),
+    );
+}
+
+fn dialog_rule(ui: &mut egui::Ui, theme: &Theme) {
+    ui.add_space(14.0);
+    hairline(ui, theme);
+    ui.add_space(14.0);
+}
+
+fn eyebrow(ui: &mut egui::Ui, theme: &Theme, text: &str) {
+    ui.label(egui::RichText::new(text).size(11.0).color(theme.muted));
+}
+
+fn field_label(ui: &mut egui::Ui, theme: &Theme, label: &str, note: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(egui::RichText::new(label).size(12.0).color(theme.text));
+        if !note.is_empty() {
+            ui.label(egui::RichText::new(note).size(10.5).color(theme.faint));
+        }
+    });
+}
+
+fn text_field(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+) -> egui::Response {
+    ui.add(
+        egui::TextEdit::singleline(value)
+            .hint_text(egui::RichText::new(hint).color(theme.faint))
+            .desired_width(width)
+            .margin(egui::Margin::symmetric(10, 7))
+            .font(egui::FontId::proportional(13.0)),
+    )
+}
+
+fn button(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    label: &str,
+    kind: ButtonKind,
+    enabled: bool,
+) -> egui::Response {
+    use egui::{Align2, CornerRadius, FontId, Sense, Stroke, Vec2};
+    let font = FontId::proportional(13.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), theme.text);
+    let hpad = match kind {
+        ButtonKind::Primary => 24.0,
+        _ => 18.0,
+    };
+    let size = Vec2::new(galley.size().x + hpad * 2.0, 32.0);
+    let (rect, response) = ui.allocate_exact_size(
+        size,
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let hot = enabled && response.hovered();
+    let down = enabled && response.is_pointer_button_down_on();
+    let painter = ui.painter();
+    let radius = CornerRadius::same(8);
+    match kind {
+        ButtonKind::Primary => {
+            let fill = if !enabled {
+                Theme::alpha(theme.surface_hover, 130)
+            } else if hot || down {
+                theme.accent_hover
+            } else {
+                theme.accent
+            };
+            painter.rect_filled(rect, radius, fill);
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                label,
+                font,
+                if enabled {
+                    theme.on_accent
+                } else {
+                    theme.faint
+                },
+            );
+        }
+        ButtonKind::Secondary => {
+            let fill = if !enabled {
+                theme.surface
+            } else if hot || down {
+                theme.surface_active
+            } else {
+                theme.surface_hover
+            };
+            painter.rect_filled(rect, radius, fill);
+            painter.rect_stroke(
+                rect,
+                radius,
+                Stroke::new(
+                    1.0_f32,
+                    if hot {
+                        theme.border_strong
+                    } else {
+                        theme.border
+                    },
+                ),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                label,
+                font,
+                if enabled { theme.text } else { theme.faint },
+            );
+        }
+        ButtonKind::Ghost => {
+            if hot || down {
+                painter.rect_filled(rect, radius, theme.surface_hover);
+            }
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                label,
+                font,
+                if enabled { theme.muted } else { theme.faint },
+            );
+        }
+    }
+    if enabled && hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+/// A pill-shaped selectable chip (used for connections, containers, ...).
+fn chip(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    label: &str,
+    selected: bool,
+    dot: Option<egui::Color32>,
+) -> egui::Response {
+    use egui::{Align2, CornerRadius, FontId, Sense, Stroke, Vec2};
+    let font = FontId::proportional(12.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), theme.text);
+    let dot_w = if dot.is_some() { 12.0 } else { 0.0 };
+    let size = Vec2::new(galley.size().x + dot_w + 24.0, 26.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let hot = response.hovered();
+    let painter = ui.painter();
+    let radius = CornerRadius::same(13);
+    if selected {
+        painter.rect_filled(rect, radius, theme.accent);
+    } else if hot {
+        painter.rect_filled(rect, radius, theme.surface_hover);
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, theme.border_strong),
+            egui::StrokeKind::Inside,
+        );
+    } else {
+        painter.rect_filled(rect, radius, theme.window_bg);
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, theme.border),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let fg = if selected {
+        theme.on_accent
+    } else if hot {
+        theme.text
+    } else {
+        theme.muted
+    };
+    let mut tx = rect.left() + 12.0;
+    if let Some(dot) = dot {
+        painter.circle_filled(egui::Pos2::new(tx + 3.0, rect.center().y), 3.0, dot);
+        tx += 12.0;
+    }
+    painter.text(
+        egui::Pos2::new(tx + galley.size().x / 2.0, rect.center().y),
+        Align2::CENTER_CENTER,
+        label,
+        font,
+        fg,
+    );
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+/// A soft tinted message block with an icon (success / error / hint).
+fn notice(ui: &mut egui::Ui, theme: &Theme, icon: Icon, color: egui::Color32, text: &str) {
+    use egui::{CornerRadius, Margin, Stroke};
+    egui::Frame::new()
+        .fill(Theme::alpha(color, if theme.dark { 26 } else { 20 }))
+        .stroke(Stroke::new(1.0_f32, Theme::alpha(color, 80)))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+                icons::paint(ui.painter(), rect, color, icon);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(text).size(12.0).color(theme.text)).wrap(),
+                );
+            });
+        });
+}
+
+/// A small rounded status badge.
+fn badge(ui: &mut egui::Ui, _theme: &Theme, text: &str, color: egui::Color32) -> egui::Response {
+    use egui::{Align2, CornerRadius, FontId, Sense, Vec2};
+    let font = FontId::proportional(10.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font.clone(), color);
+    let size = Vec2::new(galley.size().x + 16.0, 20.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(5), Theme::alpha(color, 34));
+    painter.text(rect.center(), Align2::CENTER_CENTER, text, font, color);
+    response
+}
+
+/// The modal shell: dimmed backdrop, lifted card, icon tile header with a close
+/// button, a hairline, then the dialog body. Returns (body value, close requested).
+fn dialog_shell<T>(
+    ctx: &egui::Context,
+    theme: &Theme,
+    id: &str,
+    width: f32,
+    icon: Icon,
+    title: &str,
+    subtitle: &str,
+    add_contents: impl FnOnce(&mut egui::Ui) -> T,
+) -> (T, bool) {
+    use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Vec2};
+    let modal = egui::Modal::new(egui::Id::new(id))
+        .backdrop_color(if theme.dark {
+            egui::Color32::from_black_alpha(140)
+        } else {
+            egui::Color32::from_black_alpha(70)
+        })
+        .frame(
+            egui::Frame::new()
+                .fill(theme.surface)
+                .stroke(egui::Stroke::new(1.0_f32, theme.border_strong))
+                .corner_radius(CornerRadius::same(14))
+                .shadow(theme.modal_shadow())
+                .inner_margin(egui::Margin::symmetric(24, 20)),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            let (header, _) = ui.allocate_exact_size(Vec2::new(width, 46.0), Sense::hover());
+            let painter = ui.painter().clone();
+            let tile = Rect::from_min_size(header.min + Vec2::new(0.0, 4.0), Vec2::splat(36.0));
+            painter.rect_filled(tile, CornerRadius::same(10), theme.accent_soft);
+            icons::paint(&painter, tile.shrink(9.0), theme.accent, icon);
+            let text_x = tile.right() + 12.0;
+            painter.text(
+                Pos2::new(text_x, header.top() + 14.0),
+                Align2::LEFT_CENTER,
+                title,
+                FontId::proportional(18.0),
+                theme.text,
+            );
+            painter.text(
+                Pos2::new(text_x, header.top() + 34.0),
+                Align2::LEFT_CENTER,
+                subtitle,
+                FontId::proportional(11.5),
+                theme.muted,
+            );
+            let close_rect = Rect::from_center_size(
+                Pos2::new(header.right() - 15.0, header.top() + 19.0),
+                Vec2::splat(30.0),
+            );
+            let close = ui.interact(
+                close_rect,
+                egui::Id::new((id, "dialog-close")),
+                Sense::click(),
+            );
+            let close_hot =
+                ui.ctx()
+                    .animate_bool_with_time(close.id.with("hover"), close.hovered(), 0.1);
+            if close_hot > 0.0 {
+                painter.rect_filled(
+                    close_rect,
+                    CornerRadius::same(8),
+                    Theme::alpha(theme.surface_hover, (close_hot * 255.0) as u8),
+                );
+            }
+            icons::paint(
+                &painter,
+                Rect::from_center_size(close_rect.center(), Vec2::splat(13.0)),
+                color_mix(theme.muted, theme.text, close_hot),
+                Icon::Close,
+            );
+            let close = close.on_hover_text("关闭 (Esc)");
+            let close_clicked = close.clicked();
+            ui.add_space(10.0);
+            hairline(ui, theme);
+            ui.add_space(16.0);
+            let inner = add_contents(ui);
+            (inner, close_clicked)
+        });
+    let should_close = modal.should_close();
+    let (inner, close_clicked) = modal.inner;
+    (inner, close_clicked || should_close)
+}
+
+/// A tappable card: icon tile, title, subtitle, trailing hint + chevron.
+fn action_card(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    icon: Icon,
+    icon_color: egui::Color32,
+    title: &str,
+    subtitle: &str,
+    trailing: &str,
+) -> egui::Response {
+    use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 54.0), Sense::click());
+    let hot = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.1);
+    let painter = ui.painter();
+    let fill = color_mix(theme.window_bg, theme.surface_hover, hot);
+    painter.rect_filled(rect, CornerRadius::same(10), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(10),
+        Stroke::new(1.0_f32, color_mix(theme.border, theme.border_strong, hot)),
+        egui::StrokeKind::Inside,
+    );
+    let tile = Rect::from_center_size(
+        Pos2::new(rect.left() + 29.0, rect.center().y),
+        Vec2::splat(30.0),
+    );
+    painter.rect_filled(tile, CornerRadius::same(8), Theme::alpha(icon_color, 34));
+    icons::paint(painter, tile.shrink(8.0), icon_color, icon);
+    let tx = tile.right() + 12.0;
+    painter.text(
+        Pos2::new(tx, rect.center().y - 8.5),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(13.5),
+        theme.text,
+    );
+    painter.text(
+        Pos2::new(tx, rect.center().y + 10.5),
+        Align2::LEFT_CENTER,
+        subtitle,
+        FontId::proportional(11.0),
+        theme.muted,
+    );
+    let trail = painter.text(
+        Pos2::new(rect.right() - 14.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        trailing,
+        FontId::proportional(11.0),
+        theme.faint,
+    );
+    icons::paint(
+        painter,
+        Rect::from_center_size(
+            Pos2::new(trail.left() - 8.0, rect.center().y),
+            Vec2::splat(11.0),
+        ),
+        color_mix(theme.faint, theme.text, hot),
+        Icon::ChevronRight,
+    );
+    if hot > 0.0 {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+/// A theme swatch card for the appearance page: mini terminal + name + state.
+fn theme_card(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    width: f32,
+    scheme: &crate::schemes::Scheme,
+    selected: bool,
+) -> egui::Response {
+    use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 52.0), Sense::click());
+    let hot = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.1);
+    let painter = ui.painter();
+    let fill = if selected {
+        Theme::alpha(theme.accent, if theme.dark { 34 } else { 26 })
+    } else {
+        color_mix(theme.window_bg, theme.surface_hover, hot)
+    };
+    painter.rect_filled(rect, CornerRadius::same(10), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(10),
+        Stroke::new(
+            if selected { 1.5_f32 } else { 1.0_f32 },
+            if selected {
+                theme.accent
+            } else {
+                color_mix(theme.border, theme.border_strong, hot)
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    let swatch = Rect::from_center_size(
+        Pos2::new(rect.left() + 28.0, rect.center().y),
+        Vec2::splat(30.0),
+    );
+    let bg = egui::Color32::from_rgb(
+        scheme.background[0],
+        scheme.background[1],
+        scheme.background[2],
+    );
+    let fg = egui::Color32::from_rgb(
+        scheme.foreground[0],
+        scheme.foreground[1],
+        scheme.foreground[2],
+    );
+    painter.rect_filled(swatch, CornerRadius::same(6), bg);
+    painter.rect_stroke(
+        swatch,
+        CornerRadius::same(6),
+        Stroke::new(1.0_f32, Theme::alpha(fg, 70)),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        swatch.center(),
+        Align2::CENTER_CENTER,
+        ">_",
+        FontId::monospace(11.0),
+        fg,
+    );
+    let tx = swatch.right() + 11.0;
+    painter.text(
+        Pos2::new(tx, rect.center().y - 7.5),
+        Align2::LEFT_CENTER,
+        scheme.name.as_str(),
+        FontId::proportional(12.5),
+        theme.text,
+    );
+    painter.text(
+        Pos2::new(tx, rect.center().y + 9.5),
+        Align2::LEFT_CENTER,
+        if scheme.is_dark() { "深色" } else { "浅色" },
+        FontId::proportional(10.5),
+        theme.faint,
+    );
+    if selected {
+        let mark = Pos2::new(rect.right() - 20.0, rect.center().y);
+        painter.circle_filled(mark, 8.0, theme.accent);
+        icons::paint(
+            painter,
+            Rect::from_center_size(mark, Vec2::splat(11.0)),
+            theme.on_accent,
+            Icon::Check,
+        );
+    }
+    if hot > 0.0 {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+fn connection_summary(connection: &config::Connection) -> String {
+    let (context, namespace) = config::kubeconfig_context_namespace(connection);
+    let mut parts = Vec::new();
+    if let Some(context) = context {
+        parts.push(format!("ctx {context}"));
+    }
+    if let Some(namespace) = namespace {
+        parts.push(format!("ns {namespace}"));
+    }
+    if let Some(kubectl) = &connection.file.kubectl {
+        parts.push(format!("kubectl {kubectl}"));
+    }
+    if parts.is_empty() {
+        "kubeconfig 连接".to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The dialogs
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct NewTabActions {
+    choice: Option<Option<usize>>,
+    cancel: bool,
+    open_import: bool,
+}
+
+fn new_tab_dialog(
+    ctx: &egui::Context,
+    connections: &[config::Connection],
+    theme: &Theme,
+) -> NewTabActions {
+    let mut actions = NewTabActions::default();
+    let (_, close) = dialog_shell(
+        ctx,
+        theme,
+        "new-tab-modal",
+        460.0,
+        Icon::Plus,
+        "新建标签",
+        "在本窗口打开一个新的会话",
+        |ui| {
+            if action_card(
+                ui,
+                theme,
+                Icon::Terminal,
+                theme.accent,
+                "本地终端",
+                "BusyBox shell · 本机环境，不连接集群",
+                "打开",
+            )
+            .clicked()
+            {
+                actions.choice = Some(None);
+            }
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("集群连接")
+                        .size(11.0)
+                        .color(theme.muted),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{}", connections.len()))
+                            .size(10.5)
+                            .color(theme.faint),
+                    );
+                });
+            });
+            ui.add_space(2.0);
+            if connections.is_empty() {
+                notice(
+                    ui,
+                    theme,
+                    Icon::Info,
+                    theme.muted,
+                    "还没有连接。导入一个 kubeconfig 就可以在这里打开集群会话。",
+                );
+                ui.add_space(8.0);
+                if button(ui, theme, "导入 kubeconfig", ButtonKind::Primary, true).clicked() {
+                    actions.open_import = true;
+                    actions.cancel = true;
+                }
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt("new-tab-connections")
+                    .max_height(250.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for (index, connection) in connections.iter().enumerate() {
+                            let color = connection
+                                .file
+                                .color
+                                .as_deref()
+                                .and_then(parse_color)
+                                .unwrap_or(theme.accent);
+                            let subtitle = connection_summary(connection);
+                            if action_card(
+                                ui,
+                                theme,
+                                Icon::Cluster,
+                                color,
+                                &connection.file.name,
+                                &subtitle,
+                                "打开",
+                            )
+                            .clicked()
+                            {
+                                actions.choice = Some(Some(index));
+                            }
+                            ui.add_space(6.0);
+                        }
+                    });
+            }
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new("Esc 关闭")
+                    .size(10.5)
+                    .color(theme.faint),
+            );
+        },
+    );
+    actions.cancel |= close;
+    actions
+}
+
+#[derive(Default)]
+struct ImportDialogActions {
+    submit: bool,
+    cancel: bool,
+}
+
+fn import_dialog_ui(
+    ctx: &egui::Context,
+    dialog: &mut ImportDialog,
+    theme: &Theme,
+) -> ImportDialogActions {
+    let mut actions = ImportDialogActions::default();
+    let (_, close) = dialog_shell(
+        ctx,
+        theme,
+        "import-modal",
+        540.0,
+        Icon::Upload,
+        "导入 kubeconfig",
+        "保存为本地连接，并在新标签中打开",
+        |ui| {
+            let gap = 14.0;
+            let col = (540.0 - gap) / 2.0;
+            egui::Grid::new("import-form")
+                .num_columns(2)
+                .spacing([gap, 12.0])
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(col);
+                        field_label(ui, theme, "名称", "显示在标签上");
+                        text_field(ui, theme, &mut dialog.name, "例如：生产 A", col);
+                    });
+                    ui.vertical(|ui| {
+                        ui.set_width(col);
+                        field_label(ui, theme, "kubeconfig 文件路径", "");
+                        text_field(
+                            ui,
+                            theme,
+                            &mut dialog.path,
+                            "C:\\Users\\you\\.kube\\config",
+                            col,
+                        );
+                    });
+                    ui.end_row();
+
+                    ui.vertical(|ui| {
+                        ui.set_width(col);
+                        field_label(ui, theme, "context", "可选");
+                        text_field(
+                            ui,
+                            theme,
+                            &mut dialog.context,
+                            "留空 = kubeconfig 当前 context",
+                            col,
+                        );
+                    });
+                    ui.vertical(|ui| {
+                        ui.set_width(col);
+                        field_label(ui, theme, "namespace", "可选");
+                        text_field(
+                            ui,
+                            theme,
+                            &mut dialog.namespace,
+                            "留空 = kubeconfig 自带",
+                            col,
+                        );
+                    });
+                    ui.end_row();
+
+                    ui.vertical(|ui| {
+                        ui.set_width(col);
+                        field_label(ui, theme, "kubectl 版本", "可选");
+                        text_field(
+                            ui,
+                            theme,
+                            &mut dialog.kubectl,
+                            "如 1.34；留空 = 全局默认",
+                            col,
+                        );
+                    });
+                    ui.vertical(|ui| {
+                        ui.set_width(col);
+                        field_label(ui, theme, "标签颜色", "可选");
+                        text_field(ui, theme, &mut dialog.color, "#ff8800 或 red", col);
+                    });
+                    ui.end_row();
+                });
+            if let Some(error) = dialog.error.clone() {
+                ui.add_space(12.0);
+                notice(ui, theme, Icon::Alert, theme.danger, &error);
+            }
+            dialog_rule(ui, theme);
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Esc 取消")
+                        .size(10.5)
+                        .color(theme.faint),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let ready = !dialog.name.trim().is_empty() && !dialog.path.trim().is_empty();
+                    if button(ui, theme, "导入并打开", ButtonKind::Primary, ready).clicked() {
+                        actions.submit = true;
+                    }
+                    if button(ui, theme, "取消", ButtonKind::Secondary, true).clicked() {
+                        actions.cancel = true;
+                    }
+                });
+            });
+        },
+    );
+    actions.cancel |= close;
+    actions
+}
+
+/// Blend two colours: t=0 is `a`, t=1 is `b` (used for hover fades).
+fn color_mix(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    egui::Color32::from_rgba_unmultiplied(
+        f(a.r(), b.r()),
+        f(a.g(), b.g()),
+        f(a.b(), b.b()),
+        f(a.a(), b.a()),
+    )
+}
+
 /// What the tab strip asked for this frame; the paint pass applies it afterwards.
 #[derive(Default)]
 struct TabBarActions {
@@ -2651,14 +3967,15 @@ struct TabBarActions {
     open_import: bool,
     open_logs: bool,
     open_settings: bool,
+    open_help: bool,
 }
 
-/// The tab strip: motty-style pills (tab / tabHover / tabActive derived from the
-/// scheme), one per tab, with the connection's colour dot and a close button on the
-/// active tab and on hover; a "+" plus and three quiet action buttons on the right.
+/// The tab strip: a wordmark tile on the left, attached tabs (the active one is
+/// the terminal background and carries a colour rule), a plus button, and quiet
+/// icon actions on the right. Every colour comes from the selected scheme.
 fn paint_tab_bar(
     ui: &mut egui::Ui,
-    titles: &[(u64, String, Option<egui::Color32>)],
+    chips: &[TabChip],
     active: usize,
     theme: &crate::theme::Theme,
 ) -> TabBarActions {
@@ -2671,123 +3988,235 @@ fn paint_tab_bar(
     painter.rect_filled(bar, 0.0, theme.bar_bg);
     painter.hline(
         bar.x_range(),
+        bar.top() + 0.5,
+        egui::Stroke::new(1.0_f32, theme.bar_top),
+    );
+    painter.hline(
+        bar.x_range(),
         bar.bottom() - 0.5,
         egui::Stroke::new(1.0_f32, theme.divider),
     );
 
-    // The action buttons sit on the right, laid out from the edge inwards.
-    let specs: [(&str, u8); 3] = [("导入", 0), ("日志", 1), ("设置", 2)];
-    let mut right = width - 8.0;
-    for (label, kind) in specs.iter().rev() {
-        let galley = painter.layout_no_wrap(
-            (*label).to_string(),
-            FontId::proportional(12.5),
-            theme.muted,
-        );
-        let button_w = galley.size().x + 18.0;
+    // Right-hand actions, laid out from the edge inwards. They keep their labels
+    // until the window gets narrow, then collapse to icon-only buttons.
+    let with_labels = width >= 720.0;
+    let mut right = width - 10.0;
+    let action_specs: [(&str, Icon, u8, &str); 4] = [
+        ("帮助", Icon::Keyboard, 3, "快捷键与手势"),
+        ("设置", Icon::Settings, 2, "设置"),
+        ("日志", Icon::Logs, 1, "日志面板"),
+        ("导入", Icon::Upload, 0, "导入 kubeconfig"),
+    ];
+    for (label, icon, kind, tooltip) in action_specs {
+        let galley =
+            painter.layout_no_wrap(label.to_string(), FontId::proportional(12.5), theme.muted);
+        let button_w = if with_labels {
+            20.0 + 15.0 + 6.0 + galley.size().x + 10.0
+        } else {
+            32.0
+        };
         let rect = Rect::from_min_size(
-            Pos2::new(right - button_w, (BAR_HEIGHT - 26.0) / 2.0),
-            Vec2::new(button_w, 26.0),
+            Pos2::new(right - button_w, (BAR_HEIGHT - 30.0) / 2.0),
+            Vec2::new(button_w, 30.0),
         );
         right -= button_w + 2.0;
-        let response = ui.interact(rect, egui::Id::new(("tab-action", *kind)), Sense::click());
-        if response.hovered() {
-            painter.rect_filled(rect, CornerRadius::same(6), theme.surface_hover);
+        let id = egui::Id::new(("tab-action", kind));
+        let response = ui.interact(rect, id, Sense::click());
+        let hover = ui
+            .ctx()
+            .animate_bool_with_time(id.with("hover"), response.hovered(), 0.12);
+        if hover > 0.0 {
+            painter.rect_filled(
+                rect,
+                CornerRadius::same(8),
+                crate::theme::Theme::alpha(theme.surface_hover, (hover * 255.0) as u8),
+            );
         }
-        painter.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            *label,
-            FontId::proportional(12.5),
-            if response.hovered() {
-                theme.text
-            } else {
-                theme.muted
-            },
-        );
+        let fg = color_mix(theme.muted, theme.text, hover);
+        if with_labels {
+            let icon_rect = Rect::from_center_size(
+                Pos2::new(rect.left() + 20.0, rect.center().y),
+                Vec2::splat(15.0),
+            );
+            icons::paint(&painter, icon_rect, fg, icon);
+            painter.text(
+                Pos2::new(rect.left() + 42.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(12.5),
+                fg,
+            );
+        } else {
+            icons::paint(
+                &painter,
+                Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
+                fg,
+                icon,
+            );
+        }
+        let response = response.on_hover_text(tooltip);
         if response.clicked() {
             match kind {
                 0 => actions.open_import = true,
                 1 => actions.open_logs = true,
-                _ => actions.open_settings = true,
+                2 => actions.open_settings = true,
+                _ => actions.open_help = true,
             }
         }
     }
-    let controls_left = right - 6.0;
+    let controls_left = right - 2.0;
 
-    // Tabs: pills in the window bar, as motty draws them.
-    let text_font = FontId::proportional(13.5);
-    let tab_y = 6.0;
-    let tab_h = BAR_HEIGHT - 12.0;
-    let tab_radius = CornerRadius::same(6);
-    let mut x = 8.0;
-    for (index, (tab_id, title, color)) in titles.iter().enumerate() {
-        let bound = controls_left - 34.0;
-        if x + 84.0 > bound {
+    // Brand: accent tile + wordmark while there is room for it.
+    let mut x;
+    if width >= 780.0 {
+        let logo = Rect::from_min_size(
+            Pos2::new(12.0, (BAR_HEIGHT - 24.0) / 2.0),
+            Vec2::splat(24.0),
+        );
+        icons::paint_logo(&painter, logo, theme.accent, theme.on_accent);
+        let word = painter.text(
+            Pos2::new(logo.right() + 9.0, BAR_HEIGHT / 2.0),
+            Align2::LEFT_CENTER,
+            "kubeterm",
+            FontId::proportional(13.0),
+            theme.muted,
+        );
+        x = word.right() + 16.0;
+        painter.vline(
+            x - 8.0,
+            egui::Rangef::new(14.0, BAR_HEIGHT - 14.0),
+            egui::Stroke::new(1.0_f32, theme.divider),
+        );
+    } else {
+        x = 8.0;
+    }
+
+    let text_font = FontId::proportional(13.0);
+    let ns_font = FontId::proportional(11.5);
+    let tab_top = 8.0;
+    let tab_h = BAR_HEIGHT - tab_top;
+    let tab_radius = CornerRadius {
+        nw: 10,
+        ne: 10,
+        sw: 0,
+        se: 0,
+    };
+    let bound = controls_left - 40.0;
+    for (index, chip) in chips.iter().enumerate() {
+        let name_galley = painter.layout_no_wrap(chip.name.clone(), text_font.clone(), theme.text);
+        let ns_galley = chip
+            .namespace
+            .as_ref()
+            .map(|ns| painter.layout_no_wrap(format!("· {ns}"), ns_font.clone(), theme.muted));
+        let ns_w = ns_galley.as_ref().map(|g| g.size().x + 6.0).unwrap_or(0.0);
+        let content_w = 12.0 + 15.0 + 8.0 + name_galley.size().x + ns_w + 10.0 + 24.0;
+        let tab_w = content_w.min(272.0).max(88.0);
+        if x + tab_w > bound {
             break;
         }
-        let is_active = index == active;
-        let text_color = if is_active { theme.text } else { theme.muted };
-        let galley = painter.layout_no_wrap(title.clone(), text_font.clone(), text_color);
-        let tab_w = (54.0 + galley.size().x).min(250.0).min(bound - x);
-        let rect = Rect::from_min_size(Pos2::new(x, tab_y), Vec2::new(tab_w, tab_h));
+        let rect = Rect::from_min_size(Pos2::new(x, tab_top), Vec2::new(tab_w, tab_h));
         let response = ui.interact(
             rect,
-            egui::Id::new(("tab", *tab_id)),
+            egui::Id::new(("tab", chip.id)),
             Sense::click_and_drag(),
         );
-        let fill = if is_active {
-            theme.tab_active
-        } else if response.hovered() {
-            theme.tab_hover
-        } else {
-            theme.tab
-        };
-        painter.rect_filled(rect, tab_radius, fill);
-        let accent = color.unwrap_or(theme.accent);
-        painter.circle_filled(
-            Pos2::new(rect.left() + 15.0, rect.center().y),
-            3.0,
-            accent.gamma_multiply(if is_active { 1.0 } else { 0.65 }),
+        let is_active = index == active;
+        let hover = ui.ctx().animate_bool_with_time(
+            egui::Id::new(("tab-hover", chip.id)),
+            response.hovered(),
+            0.12,
         );
-        let text_left = rect.left() + 24.0;
-        let text_rect = Rect::from_min_max(
-            Pos2::new(text_left, rect.top()),
-            Pos2::new(rect.right() - 28.0, rect.bottom()),
+        if is_active {
+            painter.rect_filled(rect, tab_radius, theme.tab_active);
+            // top colour rule in the connection's colour (falls back to accent)
+            let rule = chip.color.unwrap_or(theme.accent);
+            let rule_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 2.5));
+            painter.rect_filled(rule_rect, tab_radius, rule);
+        } else if hover > 0.0 {
+            painter.rect_filled(
+                rect,
+                tab_radius,
+                crate::theme::Theme::alpha(theme.tab_hover, (hover * 255.0) as u8),
+            );
+        }
+
+        let tab_color = chip.color.unwrap_or(theme.accent);
+        let tint = if is_active { 1.0 } else { 0.72 + 0.28 * hover };
+        let icon_rect = Rect::from_center_size(
+            Pos2::new(rect.left() + 12.0 + 7.5, rect.center().y + 0.5),
+            Vec2::splat(15.0),
         );
-        painter.with_clip_rect(text_rect).galley(
-            Pos2::new(text_left, rect.center().y - galley.size().y / 2.0),
-            galley,
-            text_color,
+        icons::paint(
+            &painter,
+            icon_rect,
+            tab_color.gamma_multiply(tint),
+            chip.kind.icon(),
         );
 
-        // Per-tab close button: visible on the active tab and on hover.
+        let name_color = if is_active {
+            theme.text
+        } else {
+            color_mix(theme.muted, theme.text, hover)
+        };
+        let name_x = rect.left() + 34.0;
+        let name_w = name_galley.size().x;
+        let text_clip = Rect::from_min_max(
+            Pos2::new(name_x, rect.top()),
+            Pos2::new(rect.right() - 26.0, rect.bottom()),
+        );
+        painter.with_clip_rect(text_clip).galley(
+            Pos2::new(name_x, rect.center().y - name_galley.size().y / 2.0),
+            name_galley.clone(),
+            name_color,
+        );
+        if let Some(galley) = ns_galley {
+            let ns_x = name_x + name_w + 6.0;
+            let clip = Rect::from_min_max(
+                Pos2::new(ns_x, rect.top()),
+                Pos2::new(rect.right() - 24.0, rect.bottom()),
+            );
+            painter.with_clip_rect(clip).galley(
+                Pos2::new(ns_x, rect.center().y - galley.size().y / 2.0),
+                galley,
+                theme.muted.gamma_multiply(0.95),
+            );
+        }
+
+        // Per-tab close button: always on the active tab, on hover for the rest.
         let close_rect = Rect::from_center_size(
             Pos2::new(rect.right() - 15.0, rect.center().y),
             Vec2::new(20.0, 20.0),
         );
         let close_response = ui.interact(
             close_rect,
-            egui::Id::new(("tab-close", *tab_id)),
+            egui::Id::new(("tab-close", chip.id)),
             Sense::click(),
         );
-        if is_active || response.hovered() || close_response.hovered() {
+        let visible = if is_active { 1.0 } else { hover };
+        if visible > 0.02 {
+            let alpha = if close_response.hovered() {
+                255.0
+            } else {
+                visible * 255.0
+            };
             if close_response.hovered() {
-                painter.circle_filled(close_rect.center(), 8.0, theme.tab_close_hot);
+                painter.circle_filled(close_rect.center(), 8.5, theme.tab_close_hot);
             }
-            painter.text(
-                close_rect.center(),
-                Align2::CENTER_CENTER,
-                "×",
-                FontId::proportional(14.0),
-                if close_response.hovered() {
-                    theme.text
-                } else {
-                    theme.muted
-                },
+            icons::paint(
+                &painter,
+                Rect::from_center_size(close_rect.center(), Vec2::splat(10.0)),
+                crate::theme::Theme::alpha(
+                    if close_response.hovered() {
+                        theme.text
+                    } else {
+                        theme.muted
+                    },
+                    alpha as u8,
+                ),
+                Icon::Close,
             );
         }
-        if close_response.clicked() {
+        if close_response.clicked() && (is_active || response.hovered()) {
             actions.close_tab = Some(index);
         } else if response.clicked() {
             actions.switched = Some(index);
@@ -2797,37 +4226,153 @@ fn paint_tab_bar(
                 .interact_pointer_pos()
                 .map(|pos| (pos.x, pos.y))
                 .unwrap_or((0.0, 0.0));
-            actions.drag_start = Some((*tab_id, title.clone(), local));
+            let title = match &chip.namespace {
+                Some(ns) => format!("{} · {ns}", chip.name),
+                None => chip.name.clone(),
+            };
+            actions.drag_start = Some((chip.id, title, local));
         }
-        x += tab_w + 4.0;
+        x += tab_w + 2.0;
     }
 
-    // "+" after the tabs.
+    // The plus button sits right after the last visible tab.
     let plus = Rect::from_min_size(
-        Pos2::new(x + 2.0, (BAR_HEIGHT - 26.0) / 2.0),
-        Vec2::new(26.0, 26.0),
+        Pos2::new(x + 6.0, (BAR_HEIGHT - 28.0) / 2.0),
+        Vec2::new(28.0, 28.0),
     );
     let plus_response = ui.interact(plus, egui::Id::new("tab-new"), Sense::click());
-    if plus_response.hovered() {
-        painter.rect_filled(plus, CornerRadius::same(6), theme.surface_hover);
-    }
-    painter.text(
-        plus.center(),
-        Align2::CENTER_CENTER,
-        "+",
-        FontId::proportional(18.0),
-        if plus_response.hovered() {
-            theme.text
-        } else {
-            theme.muted
-        },
+    let plus_hover = ui.ctx().animate_bool_with_time(
+        egui::Id::new("tab-new-hover"),
+        plus_response.hovered(),
+        0.12,
     );
+    if plus_hover > 0.0 {
+        painter.rect_filled(
+            plus,
+            CornerRadius::same(8),
+            crate::theme::Theme::alpha(theme.surface_hover, (plus_hover * 255.0) as u8),
+        );
+    }
+    icons::paint(
+        &painter,
+        Rect::from_center_size(plus.center(), Vec2::splat(15.0)),
+        color_mix(theme.muted, theme.text, plus_hover),
+        Icon::Plus,
+    );
+    let plus_response = plus_response.on_hover_text("新建标签 (Ctrl+Shift+T)");
     if plus_response.clicked() {
         actions.open_new_tab = true;
     }
-    let _ = plus_response.on_hover_text("新建标签");
 
     actions
+}
+
+/// One `key value` pair inside the pane status strip.
+fn status_kv(
+    painter: &egui::Painter,
+    x: &mut f32,
+    cy: f32,
+    key: &str,
+    value: &str,
+    theme: &crate::theme::Theme,
+) {
+    use egui::{Align2, FontId, Pos2};
+    painter.circle_filled(Pos2::new(*x + 1.5, cy), 1.3, theme.faint);
+    *x += 9.0;
+    let key_rect = painter.text(
+        Pos2::new(*x, cy),
+        Align2::LEFT_CENTER,
+        key,
+        FontId::proportional(10.0),
+        theme.faint,
+    );
+    *x = key_rect.right() + 4.0;
+    let value_rect = painter.text(
+        Pos2::new(*x, cy),
+        Align2::LEFT_CENTER,
+        value,
+        FontId::proportional(11.5),
+        theme.muted,
+    );
+    *x = value_rect.right() + 6.0;
+}
+
+/// The per-pane bottom strip: colour dot, connection name, then quiet `key value`
+/// pairs for context / namespace / kubectl. In a split, the focused pane gets an
+/// accent tick and a pane counter on the right.
+fn paint_status_bar(ui: &mut egui::Ui, info: &StatusInfo, theme: &crate::theme::Theme) {
+    use egui::{Align2, FontId, Pos2, Rect, Sense, Vec2};
+
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(info.width.max(1.0), STATUS_HEIGHT),
+        Sense::hover(),
+    );
+    let painter = ui.painter().with_clip_rect(rect);
+    let cy = rect.center().y;
+    painter.hline(
+        rect.x_range(),
+        rect.top() + 0.5,
+        egui::Stroke::new(1.0_f32, theme.divider),
+    );
+    let accent = info.color.unwrap_or(theme.accent);
+    let mut x = rect.left() + 12.0;
+    if info.count > 1 && info.focused {
+        painter.rect_filled(
+            Rect::from_min_size(Pos2::new(rect.left() + 4.0, cy - 7.0), Vec2::new(2.5, 14.0)),
+            egui::CornerRadius::same(2),
+            theme.accent,
+        );
+        x += 4.0;
+    }
+    painter.circle_filled(Pos2::new(x + 3.0, cy), 3.0, accent);
+    x += 13.0;
+    let name_color = if info.count == 1 || info.focused {
+        theme.text
+    } else {
+        theme.muted
+    };
+    let name_rect = painter.text(
+        Pos2::new(x, cy),
+        Align2::LEFT_CENTER,
+        info.name.as_str(),
+        FontId::proportional(12.0),
+        name_color,
+    );
+    x = name_rect.right() + 10.0;
+    let right_limit = rect.right() - if info.count > 1 { 46.0 } else { 12.0 };
+    if x < right_limit {
+        if let Some(context) = &info.context {
+            if x < right_limit {
+                status_kv(&painter, &mut x, cy, "ctx", context, theme);
+            }
+        }
+        if let Some(namespace) = &info.namespace {
+            if x < right_limit {
+                status_kv(&painter, &mut x, cy, "ns", namespace, theme);
+            }
+        }
+        if let Some(kubectl) = &info.kubectl {
+            if x < right_limit {
+                status_kv(&painter, &mut x, cy, "kubectl", kubectl, theme);
+            }
+        }
+        if info.context.is_none() && info.namespace.is_none() && info.kubectl.is_none() {
+            status_kv(&painter, &mut x, cy, "shell", "本机 BusyBox", theme);
+        }
+    }
+    if info.count > 1 {
+        painter.text(
+            Pos2::new(rect.right() - 12.0, cy),
+            Align2::RIGHT_CENTER,
+            format!("{} / {}", info.index + 1, info.count),
+            FontId::proportional(10.5),
+            if info.focused {
+                theme.muted
+            } else {
+                theme.faint
+            },
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2938,5 +4483,552 @@ mod tests {
     #[test]
     fn removing_a_tab_after_the_active_one_keeps_its_index() {
         assert_eq!(active_after_removal(0, 2, 2), 0);
+    }
+
+    #[test]
+    fn bgra_conversion_swaps_red_and_blue_for_softbuffer() {
+        let color = egui::Color32::from_rgb(1, 2, 3);
+        assert_eq!(bgra(color), [3, 2, 1, 255]);
+    }
+
+    #[test]
+    fn rounded_rect_fill_leaves_corners_alone_and_paints_the_middle() {
+        let mut buffer = vec![[0u8; 4]; 20 * 10];
+        fill_round_rect(
+            &mut buffer,
+            20,
+            10,
+            Rect {
+                x: 2,
+                y: 2,
+                width: 16,
+                height: 6,
+            },
+            3.0,
+            [9, 8, 7, 255],
+        );
+        assert_eq!(buffer[0], [0; 4], "outside the rect is untouched");
+        assert_eq!(buffer[2 * 20 + 2], [0; 4], "rounded corner stays empty");
+        assert_eq!(buffer[4 * 20 + 10], [9, 8, 7, 255], "centre is solid");
+        assert_eq!(
+            buffer[20 + 10],
+            [0; 4],
+            "just above the top edge stays clear"
+        );
+        assert!(
+            buffer.iter().any(|p| p[0] > 0 && p[0] < 9),
+            "rounded corners are anti-aliased"
+        );
+    }
+
+    #[test]
+    fn focus_outline_only_paints_inside_the_pane_edge() {
+        let mut buffer = vec![[0u8; 4]; 30 * 20];
+        stroke_round_rect_inside(
+            &mut buffer,
+            30,
+            20,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 30,
+                height: 20,
+            },
+            4.0,
+            2.0,
+            [1, 2, 3, 255],
+        );
+        assert_eq!(buffer[10 * 30 + 0], [1, 2, 3, 255]);
+        assert_eq!(buffer[10 * 30 + 15], [0; 4], "centre stays clear");
+        assert_eq!(buffer[5 * 30 + 0], [1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn the_app_icon_is_an_opaque_rounded_tile() {
+        let theme = Theme::from_scheme(&crate::schemes::by_id("tokyo-night").unwrap());
+        let pixels = icons::app_icon_rgba(&theme, 64);
+        assert_eq!(pixels.len(), 64 * 64 * 4);
+        assert_eq!(pixels[3], 0, "rounded top-left corner is transparent");
+        let centre = (32 * 64 + 32) * 4;
+        assert!(pixels[centre + 3] > 200, "the tile centre is opaque");
+    }
+}
+
+/// Headless renders of the chrome/dialogs for design review. They only run when
+/// `KUBETERM_UI_PREVIEW` is set; then PPM files land in target/ui-preview/.
+#[cfg(test)]
+mod preview {
+    use super::*;
+    use std::sync::mpsc::channel;
+    use std::sync::OnceLock;
+
+    fn font() -> Arc<Font> {
+        static FONT: OnceLock<Arc<Font>> = OnceLock::new();
+        FONT.get_or_init(|| Arc::new(Canvas::parse_font(crate::config::bundled_font()).unwrap()))
+            .clone()
+    }
+
+    fn context(theme: &Theme) -> egui::Context {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert(
+            "cjk".into(),
+            Arc::new(egui::FontData::from_static(include_bytes!(
+                "../assets/NotoSansMonoCJKsc-Regular.otf"
+            ))),
+        );
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts.families.entry(family).or_default().push("cjk".into());
+        }
+        ctx.set_fonts(fonts);
+        crate::theme::install(&ctx, theme);
+        ctx
+    }
+
+    fn scene_text() -> &'static str {
+        "\x1b[38;2;122;162;247m~\x1b[0m # kubectl get pods -n kube-system\r\n\
+NAME                               READY   STATUS    RESTARTS   AGE\r\n\
+\x1b[38;2;125;207;255mcoredns-6f6b679f8f-4t8lq\x1b[0m           1/1     \x1b[38;2;158;206;106mRunning\x1b[0m   0          18d\r\n\
+\x1b[38;2;125;207;255metcd-demo-control-plane\x1b[0m            1/1     \x1b[38;2;158;206;106mRunning\x1b[0m   0          18d\r\n\
+\x1b[38;2;125;207;255mkube-apiserver-demo-control-plane\x1b[0m  1/1     \x1b[38;2;158;206;106mRunning\x1b[0m   0          18d\r\n\
+\x1b[38;2;125;207;255mkube-controller-manager-demo\x1b[0m       1/1     \x1b[38;2;158;206;106mRunning\x1b[0m   0          18d\r\n\
+kube-scheduler-demo                1/1     \x1b[38;2;224;175;104mRunning\x1b[0m   0          18d\r\n\
+\r\n\
+\x1b[38;2;122;162;247m~\x1b[0m # kubectl get nodes\r\n\
+NAME                 STATUS   ROLES           AGE   VERSION\r\n\
+demo-control-plane   \x1b[38;2;158;206;106mReady\x1b[0m    control-plane   18d   v1.31.6\r\n\
+demo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d   v1.31.6\r\n\
+\r\n\
+\x1b[38;2;122;162;247m~\x1b[0m # "
+    }
+
+    fn mock_terminal(theme: &Theme, width: usize, height: usize) -> Canvas {
+        let mut canvas =
+            Canvas::new_with_font(width, height, font(), None, FONT_SIZE, theme.term.clone());
+        let (tx, _rx) = channel();
+        let mut term = crate::term::Terminal::new(canvas.cols, canvas.rows, tx);
+        term.feed(scene_text().as_bytes());
+        let mut screen = Vec::new();
+        term.snapshot(&mut screen);
+        canvas.draw_screen(&screen, None);
+        canvas
+    }
+
+    fn chips() -> Vec<TabChip> {
+        vec![
+            TabChip {
+                id: 1,
+                name: "demo".into(),
+                namespace: Some("kube-system".into()),
+                color: Some(egui::Color32::from_rgb(255, 158, 100)),
+                kind: TabKind::Cluster,
+            },
+            TabChip {
+                id: 2,
+                name: "local".into(),
+                namespace: None,
+                color: None,
+                kind: TabKind::Local,
+            },
+            TabChip {
+                id: 3,
+                name: "logs:web-a".into(),
+                namespace: Some("default".into()),
+                color: Some(egui::Color32::from_rgb(125, 207, 255)),
+                kind: TabKind::Logs,
+            },
+        ]
+    }
+
+    fn status(index: usize, focused: bool, count: usize) -> StatusInfo {
+        StatusInfo {
+            pane_id: 100 + index as u64,
+            pos: egui::pos2(0.0, 0.0),
+            width: 1280.0,
+            name: "demo".into(),
+            context: Some("demo-ctx".into()),
+            namespace: Some("kube-system".into()),
+            kubectl: Some("1.31.6".into()),
+            color: Some(egui::Color32::from_rgb(255, 158, 100)),
+            focused,
+            index,
+            count,
+        }
+    }
+
+    fn mock_connection(name: &str, ns: &str, color: Option<&str>) -> config::Connection {
+        config::Connection {
+            slug: name.to_lowercase(),
+            file: config::ConnectionFile {
+                name: name.into(),
+                color: color.map(|c| c.to_string()),
+                context: Some("demo-ctx".into()),
+                namespace: Some(ns.into()),
+                kubectl: Some("1.31.6".into()),
+            },
+            dir: std::path::PathBuf::from("/tmp/kubeterm-preview"),
+        }
+    }
+
+    fn mock_connections() -> Vec<config::Connection> {
+        vec![
+            mock_connection("生产 A", "kube-system", Some("#ff9e64")),
+            mock_connection("预发", "staging", Some("#7dcfff")),
+            mock_connection("测试集群", "default", None),
+        ]
+    }
+
+    fn settings_dialog(tab: SettingsTab) -> SettingsDialog {
+        SettingsDialog {
+            tab,
+            theme: "tokyo-night".into(),
+            version: String::new(),
+            font: String::new(),
+            mirror: String::new(),
+            message: None,
+            error: None,
+            loading: false,
+            rx: None,
+        }
+    }
+
+    fn mock_logs() -> LogDialog {
+        LogDialog {
+            connection_index: 0,
+            namespace: "kube-system".into(),
+            pod: "web-a".into(),
+            container: String::new(),
+            pods: vec![
+                logs::PodSummary {
+                    name: "coredns-6f6b679f8f-4t8lq".into(),
+                    phase: "Running".into(),
+                    containers: vec!["coredns".into()],
+                },
+                logs::PodSummary {
+                    name: "kube-apiserver-demo-control-plane".into(),
+                    phase: "Running".into(),
+                    containers: vec!["kube-apiserver".into()],
+                },
+                logs::PodSummary {
+                    name: "web-a".into(),
+                    phase: "Running".into(),
+                    containers: vec!["app".into(), "sidecar".into()],
+                },
+                logs::PodSummary {
+                    name: "web-b".into(),
+                    phase: "Pending".into(),
+                    containers: vec!["app".into()],
+                },
+                logs::PodSummary {
+                    name: "job-2741".into(),
+                    phase: "Failed".into(),
+                    containers: vec!["job".into()],
+                },
+            ],
+            filter: String::new(),
+            error: None,
+            loading: false,
+            list_rx: None,
+        }
+    }
+
+    fn render_frame(
+        theme: &Theme,
+        w: usize,
+        h: usize,
+        canvas: &Canvas,
+        mut extra: impl FnMut(&egui::Context),
+    ) -> Vec<[u8; 4]> {
+        let mut bytes = vec![bgra(theme.window_bg); w * h];
+        let bar = (BAR_HEIGHT as usize).min(h);
+        let status_h = STATUS_HEIGHT as usize;
+        let term_h = h.saturating_sub(bar + status_h);
+        blit_pane(
+            &mut bytes,
+            w,
+            h,
+            Rect {
+                x: 0,
+                y: bar as i32,
+                width: w as i32,
+                height: term_h as i32,
+            },
+            canvas,
+        );
+        fill_rect(
+            &mut bytes,
+            w,
+            h,
+            Rect {
+                x: 0,
+                y: (bar + term_h) as i32,
+                width: w as i32,
+                height: status_h as i32,
+            },
+            bgra(theme.status_bg),
+        );
+        let ctx = context(theme);
+        let mut info = status(0, true, 1);
+        info.pos = egui::pos2(0.0, (bar + term_h) as f32);
+        info.width = w as f32;
+        let mut out = None;
+        let mut textures = egui::TexturesDelta::default();
+        for pass in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(w as f32, h as f32),
+                )),
+                // Areas fade in on the first frame they exist, and an area's size lags
+                // one frame behind its content. A few later passes show it settled
+                // and fully opaque (like a real steady-frame).
+                time: Some(if pass == 0 { 1.0 } else { 10.0 + pass as f64 }),
+                ..Default::default()
+            };
+            let mut full = ctx.run_ui(raw, |ui| {
+                egui::Area::new(egui::Id::new("tab-bar"))
+                    .fixed_pos(egui::pos2(0.0, 0.0))
+                    .show(ui.ctx(), |ui| {
+                        paint_tab_bar(ui, &chips(), 1, theme);
+                    });
+                egui::Area::new(egui::Id::new(("pane-status", 1)))
+                    .fixed_pos(info.pos)
+                    .interactable(false)
+                    .show(ui.ctx(), |ui| {
+                        paint_status_bar(ui, &info, theme);
+                    });
+                extra(ui.ctx());
+            });
+            // The font atlas is created in the first pass; keep its delta so the
+            // final render has its texture.
+            textures.append(std::mem::take(&mut full.textures_delta));
+            out = Some(full);
+        }
+        let out = out.unwrap();
+        let jobs = ctx.tessellate(out.shapes, out.pixels_per_point);
+        let mut render = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
+        let mut buffer_ref = BufferMutRef::new(&mut bytes, w, h);
+        render.render(&mut buffer_ref, &jobs, &textures, out.pixels_per_point);
+        bytes
+    }
+
+    fn render_split(theme: &Theme, w: usize, h: usize) -> Vec<[u8; 4]> {
+        let mut bytes = vec![bgra(theme.window_bg); w * h];
+        let bar = BAR_HEIGHT as i32;
+        let status_h = STATUS_HEIGHT as i32;
+        let gap = 5i32;
+        let term_h = h as i32 - bar - status_h;
+        let half = (w as i32 - gap) / 2;
+        let left = mock_terminal(theme, half as usize, term_h as usize);
+        let right = mock_terminal(theme, (w as i32 - gap - half) as usize, term_h as usize);
+        blit_pane(
+            &mut bytes,
+            w,
+            h,
+            Rect {
+                x: 0,
+                y: bar,
+                width: half,
+                height: term_h,
+            },
+            &left,
+        );
+        blit_pane(
+            &mut bytes,
+            w,
+            h,
+            Rect {
+                x: half + gap,
+                y: bar,
+                width: w as i32 - gap - half,
+                height: term_h,
+            },
+            &right,
+        );
+        fill_rect(
+            &mut bytes,
+            w,
+            h,
+            Rect {
+                x: half,
+                y: bar,
+                width: gap,
+                height: h as i32 - bar,
+            },
+            bgra(theme.window_bg),
+        );
+        fill_rounded_bytes(
+            &mut bytes,
+            w,
+            h,
+            divider_grip(
+                Rect {
+                    x: half,
+                    y: bar,
+                    width: gap,
+                    height: h as i32 - bar,
+                },
+                Orientation::Horizontal,
+                1.0,
+            ),
+            theme.border_strong,
+        );
+        let outer_left = Rect {
+            x: 0,
+            y: bar,
+            width: half,
+            height: h as i32 - bar,
+        };
+        stroke_round_rect_inside(&mut bytes, w, h, outer_left, 9.0, 2.0, bgra(theme.accent));
+        for x in [0usize, half as usize + gap as usize] {
+            fill_rect(
+                &mut bytes,
+                w,
+                h,
+                Rect {
+                    x: x as i32,
+                    y: h as i32 - status_h,
+                    width: half,
+                    height: status_h,
+                },
+                bgra(theme.status_bg),
+            );
+        }
+        let ctx = context(theme);
+        let mut out = None;
+        let mut textures = egui::TexturesDelta::default();
+        for pass in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(w as f32, h as f32),
+                )),
+                time: Some(if pass == 0 { 1.0 } else { 10.0 + pass as f64 }),
+                ..Default::default()
+            };
+            let mut full = ctx.run_ui(raw, |ui| {
+                egui::Area::new(egui::Id::new("tab-bar"))
+                    .fixed_pos(egui::pos2(0.0, 0.0))
+                    .show(ui.ctx(), |ui| {
+                        paint_tab_bar(ui, &chips(), 0, theme);
+                    });
+                for index in 0..2 {
+                    let mut info = status(index, index == 0, 2);
+                    info.width = half as f32;
+                    info.pos = egui::pos2(
+                        if index == 0 { 0.0 } else { (half + gap) as f32 },
+                        (h as i32 - status_h) as f32,
+                    );
+                    egui::Area::new(egui::Id::new(("pane-status", info.pane_id)))
+                        .fixed_pos(info.pos)
+                        .interactable(false)
+                        .show(ui.ctx(), |ui| {
+                            paint_status_bar(ui, &info, theme);
+                        });
+                }
+            });
+            textures.append(std::mem::take(&mut full.textures_delta));
+            out = Some(full);
+        }
+        let out = out.unwrap();
+        let jobs = ctx.tessellate(out.shapes, out.pixels_per_point);
+        let mut render = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
+        let mut buffer_ref = BufferMutRef::new(&mut bytes, w, h);
+        render.render(&mut buffer_ref, &jobs, &textures, out.pixels_per_point);
+        bytes
+    }
+
+    fn fill_rounded_bytes(
+        dst: &mut [[u8; 4]],
+        w: usize,
+        h: usize,
+        rect: Rect,
+        color: egui::Color32,
+    ) {
+        fill_round_rect(dst, w, h, rect, 1.5, bgra(color));
+    }
+
+    fn write_ppm(name: &str, w: usize, h: usize, pixels: &[[u8; 4]]) {
+        let dir = std::path::Path::new("target/ui-preview");
+        let _ = std::fs::create_dir_all(dir);
+        let mut data = format!("P6\n{w} {h}\n255\n").into_bytes();
+        for p in pixels {
+            data.extend_from_slice(&[p[2], p[1], p[0]]);
+        }
+        std::fs::write(dir.join(name), data).unwrap();
+    }
+
+    #[test]
+    fn render_ui_preview_when_asked() {
+        if std::env::var_os("KUBETERM_UI_PREVIEW").is_none() {
+            return;
+        }
+        let w = 1280usize;
+        let h = 800usize;
+        let tokyo = crate::schemes::by_id("tokyo-night").unwrap();
+        let theme = Theme::from_scheme(&tokyo);
+        let canvas = mock_terminal(&theme, w, h - BAR_HEIGHT as usize - STATUS_HEIGHT as usize);
+
+        let base = render_frame(&theme, w, h, &canvas, |_| {});
+        write_ppm("01-main.ppm", w, h, &base);
+
+        let split = render_split(&theme, w, h);
+        write_ppm("02-split.ppm", w, h, &split);
+
+        let connections = mock_connections();
+        let new_tab = render_frame(&theme, w, h, &canvas, |ctx| {
+            let _ = new_tab_dialog(ctx, &connections, &theme);
+        });
+        write_ppm("03-new-tab.ppm", w, h, &new_tab);
+
+        let import = render_frame(&theme, w, h, &canvas, |ctx| {
+            let mut dialog = ImportDialog {
+                name: "生产 A".into(),
+                path: "C:\\Users\\ops\\.kube\\prod.yaml".into(),
+                context: "demo-ctx".into(),
+                namespace: "kube-system".into(),
+                kubectl: "1.31.6".into(),
+                color: "#ff9e64".into(),
+                error: None,
+            };
+            let _ = import_dialog_ui(ctx, &mut dialog, &theme);
+        });
+        write_ppm("04-import.ppm", w, h, &import);
+
+        let logs_scene = render_frame(&theme, w, h, &canvas, |ctx| {
+            let mut dialog = mock_logs();
+            let _ = log_dialog_ui(ctx, &mut dialog, &connections, &theme);
+        });
+        write_ppm("05-logs.ppm", w, h, &logs_scene);
+
+        for (name, tab) in [
+            ("06-settings-appearance.ppm", SettingsTab::Appearance),
+            ("07-settings-kubectl.ppm", SettingsTab::Kubectl),
+            ("08-settings-terminal.ppm", SettingsTab::Terminal),
+        ] {
+            let mut dialog = settings_dialog(tab);
+            let scene = render_frame(&theme, w, h, &canvas, |ctx| {
+                let _ = settings_dialog_ui(ctx, &mut dialog, &theme);
+            });
+            write_ppm(name, w, h, &scene);
+        }
+
+        let help = render_frame(&theme, w, h, &canvas, |ctx| {
+            let _ = help_dialog_ui(ctx, &theme);
+        });
+        write_ppm("09-help.ppm", w, h, &help);
+
+        let light = Theme::from_scheme(&crate::schemes::by_id("github-light").unwrap());
+        let light_canvas =
+            mock_terminal(&light, w, h - BAR_HEIGHT as usize - STATUS_HEIGHT as usize);
+        let light_scene = render_frame(&light, w, h, &light_canvas, |_| {});
+        write_ppm("10-main-light.ppm", w, h, &light_scene);
+
+        let icon = icons::app_icon_rgba(&theme, 128);
+        let mut data = b"P6\n128 128\n255\n".to_vec();
+        for pixel in icon.chunks(4) {
+            data.extend_from_slice(&pixel[..3]);
+        }
+        std::fs::write("target/ui-preview/11-app-icon.ppm", data).unwrap();
     }
 }
