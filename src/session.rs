@@ -9,7 +9,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::config;
 use crate::logs;
@@ -261,6 +261,11 @@ fn io_loop(
     alive: Sender<()>,
 ) {
     let mut buffer = vec![0u8; 8192];
+    // A divider/window drag emits a resize per frame. Coalesce them and call the
+    // backend at most every 40 ms: winpty repaints its console on every set_size,
+    // and a burst of them duplicates old output in the terminal grid.
+    let mut pending_resize: Option<(u16, u16)> = None;
+    let mut last_resize: Option<Instant> = None;
     loop {
         while let Ok(message) = control.try_recv() {
             match message {
@@ -268,13 +273,23 @@ fn io_loop(
                     let _ = shell.write(&bytes);
                 }
                 Control::Resize(cols, rows) => {
-                    let _ = shell.resize(cols, rows);
+                    pending_resize = Some((cols, rows));
                 }
                 Control::Kill => {
                     shell.kill();
                     let _ = alive.send(());
                     return;
                 }
+            }
+        }
+        if let Some((cols, rows)) = pending_resize {
+            let due = last_resize
+                .map(|at| at.elapsed() >= Duration::from_millis(40))
+                .unwrap_or(true);
+            if due {
+                let _ = shell.resize(cols, rows);
+                last_resize = Some(Instant::now());
+                pending_resize = None;
             }
         }
         while let Ok(reply) = replies.try_recv() {

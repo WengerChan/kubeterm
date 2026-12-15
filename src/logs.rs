@@ -150,16 +150,16 @@ pub fn follow_script(kubectl: &str, namespace: &str, selector: Option<&str>, pod
     let mut script = format!("NS={}; K=\"{}\"; ", quote(namespace), quote(kubectl));
     if let Some(selector) = selector {
         script.push_str(&format!(
-            "SEL='{}'; LAST=''; while true; do P=$(kubectl get pod -n \"$NS\" -l \"$SEL\" \
+            "SEL='{}'; LAST=''; while true; do P=$(\"$K\" get pod -n \"$NS\" -l \"$SEL\" \
              -o jsonpath='{{.items[0].metadata.name}}' 2>/dev/null); \
              if [ -n \"$P\" ] && [ \"$P\" != \"$LAST\" ]; then LAST=\"$P\"; \
              echo \"--- 跟随 $P ($SEL) ---\"; fi; \
-             if [ -n \"$P\" ]; then kubectl logs -f --tail=200 -n \"$NS\" \"$P\"; fi; sleep 1; done",
+             if [ -n \"$P\" ]; then \"$K\" logs -f --timestamps --tail=200 -n \"$NS\" \"$P\"; fi; sleep 1; done",
             quote(selector)
         ));
     } else {
         script.push_str(&format!(
-            "while true; do kubectl logs -f --tail=200 -n \"$NS\" '{}'; sleep 1; done",
+            "while true; do \"$K\" logs -f --timestamps --tail=200 -n \"$NS\" '{}'; sleep 1; done",
             quote(pod)
         ));
     }
@@ -237,14 +237,15 @@ mod tests {
     fn the_follow_script_uses_the_selector_when_there_is_one() {
         let script = follow_script("C:/bin/kubectl.exe", "default", Some("app=web"), "web-1");
         assert!(script.contains("SEL='app=web'"));
-        assert!(script.contains("kubectl get pod -n \"$NS\" -l \"$SEL\""));
-        assert!(script.contains("kubectl logs -f --tail=200"));
+        assert!(script.contains("\"$K\" get pod -n \"$NS\" -l \"$SEL\""));
+        assert!(script.contains("\"$K\" logs -f --timestamps --tail=200"));
     }
 
     #[test]
     fn the_follow_script_falls_back_to_the_pod_name() {
         let script = follow_script("kubectl", "ns", None, "web-1");
         assert!(script.contains("'web-1'"));
+        assert!(script.contains("\"$K\" logs -f --timestamps"));
         assert!(!script.contains("SEL="));
     }
 }
