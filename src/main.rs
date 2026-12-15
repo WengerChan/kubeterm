@@ -771,10 +771,31 @@ fn window_scale(event_loop: &ActiveEventLoop) -> f64 {
         .unwrap_or(1.0)
 }
 
+/// The exe is a console-subsystem binary so `--smoke` can print to a pipe; a normal
+/// GUI launch would also open a console window behind the app. Hide it.
+#[cfg(windows)]
+fn hide_console_window() {
+    unsafe extern "system" {
+        fn GetConsoleWindow() -> *mut std::ffi::c_void;
+        fn ShowWindow(window: *mut std::ffi::c_void, command: i32) -> i32;
+    }
+    // SAFETY: plain Win32 handle call; SW_HIDE = 0. No-op without a console.
+    unsafe {
+        let console = GetConsoleWindow();
+        if !console.is_null() {
+            ShowWindow(console, 0);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_console_window() {}
+
 fn main() {
     if std::env::args().any(|arg| arg == "--smoke") {
         std::process::exit(smoke());
     }
+    hide_console_window();
     // Windows rounds a 16 ms wait to its 15.6 ms tick without this; spike P3 needed
     // timeBeginPeriod(1) to keep a 60 fps cadence.
     #[cfg(windows)]
