@@ -302,6 +302,27 @@ impl SplitDrag {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SelectionDrag {
+    pane_id: u64,
+    anchor: (i32, usize),
+    moved: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ScrollbarDrag {
+    pane_id: u64,
+    geometry: layout::ScrollbarGeometry,
+    history: usize,
+}
+
+#[derive(Clone, Copy)]
+enum PointerDrag {
+    Split(SplitDrag),
+    Select(SelectionDrag),
+    Scroll(ScrollbarDrag),
+}
+
 pub(crate) struct WindowState {
     /// The app-owned number used by the drag hit test (winit WindowId is opaque).
     pub(crate) num_id: u64,
@@ -325,7 +346,7 @@ pub(crate) struct WindowState {
     cancel_pointer: bool,
     /// Last pointer position in client-area physical pixels.
     cursor: Option<(f64, f64)>,
-    split_drag: Option<SplitDrag>,
+    drag: Option<PointerDrag>,
 }
 
 impl WindowState {
@@ -381,7 +402,7 @@ impl WindowState {
             new_tab: false,
             cancel_pointer: false,
             cursor: None,
-            split_drag: None,
+            drag: None,
         };
         state.update_layout();
         Ok(state)
@@ -418,6 +439,33 @@ impl WindowState {
 
     fn splitter_px(&self) -> i32 {
         ((3.0 * self.window.scale_factor() as f32).round() as i32).max(1)
+    }
+
+    fn scrollbar_width(&self) -> i32 {
+        ((6.0 * self.window.scale_factor() as f32).round() as i32).max(2)
+    }
+
+    fn scrollbar_margin(&self) -> i32 {
+        ((2.0 * self.window.scale_factor() as f32).round() as i32).max(1)
+    }
+
+    /// The cell under a point inside a pane, clamped to the pane edges (dragging a
+    /// selection past the edge keeps extending to the nearest cell).
+    fn pane_cell(
+        pane_rect: Rect,
+        point: Point,
+        cell_w: usize,
+        cell_h: usize,
+        rows: usize,
+        cols: usize,
+    ) -> (usize, usize) {
+        let width = pane_rect.width.max(1);
+        let height = pane_rect.height.max(1);
+        let local_x = (point.x - pane_rect.x).clamp(0, width - 1);
+        let local_y = (point.y - pane_rect.y).clamp(0, height - 1);
+        let col = (local_x as usize / cell_w.max(1)).min(cols.saturating_sub(1));
+        let row = (local_y as usize / cell_h.max(1)).min(rows.saturating_sub(1));
+        (row, col)
     }
 
     /// How many cells a whole-window tab starts with (one pane).
@@ -613,21 +661,21 @@ impl WindowState {
         self.next_frame = Instant::now();
     }
 
-    /// Called on every pointer move (local physical pixels). Updates a splitter drag
-    /// when one is active.
+    /// Called on every pointer move (local physical pixels). Updates whichever
+    /// pointer drag (divider, selection, scrollbar) is active.
     pub(crate) fn cursor_moved(&mut self, position: (f64, f64)) {
         self.cursor = Some(position);
-        if self.split_drag.is_some() {
+        if self.drag.is_some() {
             let point = Point {
                 x: position.0.round() as i32,
                 y: position.1.round() as i32,
             };
-            self.apply_split_pointer(point);
+            self.apply_pointer_drag(point);
         }
     }
 
-    /// Left button in the terminal area: focus the pane under the pointer, or start
-    /// dragging a divider when the pointer is on one.
+    /// Left button in the terminal area: divider drag, scrollbar drag, or pane focus
+    /// plus the start of a text selection.
     pub(crate) fn mouse_pressed(&mut self) {
         let Some(cursor) = self.cursor else {
             return;
@@ -641,54 +689,176 @@ impl WindowState {
             return;
         }
         let gap = self.splitter_px();
-        let Some(tab) = self.tabs.get(self.active) else {
-            return;
-        };
-        let info = layout::compute(&tab.layout, content, gap);
-        if let Some(divider) = info.divider_at(point) {
-            self.split_drag = Some(SplitDrag {
-                split_id: divider.split_id,
-                orientation: divider.orientation,
-                region: divider.region,
-                gap: divider.gap,
-            });
-            return;
-        }
-        if let Some(pane_id) = info.pane_at(point) {
-            if let Some(tab) = self.tabs.get_mut(self.active) {
-                tab.set_focus(pane_id);
+        let scrollbar_width = self.scrollbar_width();
+        let scrollbar_margin = self.scrollbar_margin();
+        let cell_w = self.cell_w.max(1);
+        let cell_h = self.cell_h.max(1);
+        let active = self.active;
+        let prepared = {
+            let Some(tab) = self.tabs.get(active) else {
+                return;
+            };
+            let info = layout::compute(&tab.layout, content, gap);
+            if let Some(divider) = info.divider_at(point) {
+                return self.start_split_drag(divider);
             }
+            let Some(pane_id) = info.pane_at(point) else {
+                return;
+            };
+            let Some(pane) = tab.panes.iter().find(|pane| pane.id == pane_id) else {
+                return;
+            };
+            let rows = pane.session.terminal.rows();
+            let cols = pane.session.terminal.cols();
+            let (history, offset) = pane.session.terminal.scrollback();
+            let scrollbar = layout::scrollbar_geometry(
+                pane.rect,
+                scrollbar_width,
+                scrollbar_margin,
+                rows,
+                history,
+                offset,
+            );
+            if let Some(geometry) = scrollbar {
+                if geometry.track.contains(point) {
+                    return self.start_scroll_drag(pane_id, geometry, history, point.y);
+                }
+            }
+            let (row, col) = Self::pane_cell(pane.rect, point, cell_w, cell_h, rows, cols);
+            (pane_id, pane.session.terminal.point_at(row, col))
+        };
+        let (pane_id, anchor) = prepared;
+        let mut started = false;
+        if let Some(tab) = self.tabs.get_mut(active) {
+            tab.set_focus(pane_id);
+            if let Some(pane) = tab.panes.iter_mut().find(|pane| pane.id == pane_id) {
+                pane.session.terminal.clear_selection();
+                pane.dirty = true;
+                started = true;
+            }
+        }
+        if started {
+            self.drag = Some(PointerDrag::Select(SelectionDrag {
+                pane_id,
+                anchor,
+                moved: false,
+            }));
             self.next_frame = Instant::now();
         }
+    }
+
+    fn start_split_drag(&mut self, divider: layout::DividerGeometry) {
+        self.drag = Some(PointerDrag::Split(SplitDrag {
+            split_id: divider.split_id,
+            orientation: divider.orientation,
+            region: divider.region,
+            gap: divider.gap,
+        }));
+    }
+
+    fn start_scroll_drag(
+        &mut self,
+        pane_id: u64,
+        geometry: layout::ScrollbarGeometry,
+        history: usize,
+        pointer_y: i32,
+    ) {
+        let target = layout::scrollbar_offset(&geometry, history, pointer_y);
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.set_focus(pane_id);
+            if let Some(pane) = tab.panes.iter_mut().find(|pane| pane.id == pane_id) {
+                pane.session.terminal.scroll_to(target);
+                pane.dirty = true;
+            }
+        }
+        self.drag = Some(PointerDrag::Scroll(ScrollbarDrag {
+            pane_id,
+            geometry,
+            history,
+        }));
+        self.next_frame = Instant::now();
     }
 
     pub(crate) fn mouse_released(&mut self) {
-        self.split_drag = None;
+        self.drag = None;
     }
 
-    fn apply_split_pointer(&mut self, point: Point) -> bool {
-        let Some(drag) = self.split_drag else {
+    fn apply_pointer_drag(&mut self, point: Point) -> bool {
+        let Some(drag) = self.drag else {
             return false;
         };
-        let Some(tab) = self.tabs.get_mut(self.active) else {
-            return false;
-        };
-        let ratio = drag.ratio_at(point);
-        let changed = tab.layout.set_ratio(drag.split_id, ratio);
-        if changed {
-            tab.mark_all_dirty();
-            self.next_frame = Instant::now();
+        let active = self.active;
+        match drag {
+            PointerDrag::Split(split) => {
+                let Some(tab) = self.tabs.get_mut(active) else {
+                    return false;
+                };
+                let ratio = split.ratio_at(point);
+                let changed = tab.layout.set_ratio(split.split_id, ratio);
+                if changed {
+                    tab.mark_all_dirty();
+                    self.next_frame = Instant::now();
+                }
+                changed
+            }
+            PointerDrag::Select(selection) => {
+                let cell_w = self.cell_w.max(1);
+                let cell_h = self.cell_h.max(1);
+                let Some(tab) = self.tabs.get_mut(active) else {
+                    return false;
+                };
+                let Some(pane) = tab
+                    .panes
+                    .iter_mut()
+                    .find(|pane| pane.id == selection.pane_id)
+                else {
+                    return false;
+                };
+                let rows = pane.session.terminal.rows();
+                let cols = pane.session.terminal.cols();
+                let (row, col) = Self::pane_cell(pane.rect, point, cell_w, cell_h, rows, cols);
+                let cell = pane.session.terminal.point_at(row, col);
+                if cell == selection.anchor {
+                    return false;
+                }
+                pane.session.terminal.select_range(selection.anchor, cell);
+                pane.dirty = true;
+                if let Some(PointerDrag::Select(current)) = self.drag.as_mut() {
+                    current.moved = true;
+                }
+                self.next_frame = Instant::now();
+                true
+            }
+            PointerDrag::Scroll(scrollbar) => {
+                let target =
+                    layout::scrollbar_offset(&scrollbar.geometry, scrollbar.history, point.y);
+                let Some(tab) = self.tabs.get_mut(active) else {
+                    return false;
+                };
+                let Some(pane) = tab
+                    .panes
+                    .iter_mut()
+                    .find(|pane| pane.id == scrollbar.pane_id)
+                else {
+                    return false;
+                };
+                let changed = pane.session.terminal.scroll_to(target);
+                if changed {
+                    pane.dirty = true;
+                    self.next_frame = Instant::now();
+                }
+                changed
+            }
         }
-        changed
     }
 
-    pub(crate) fn split_dragging(&self) -> bool {
-        self.split_drag.is_some()
+    pub(crate) fn pointer_dragging(&self) -> bool {
+        self.drag.is_some()
     }
 
-    /// Global-pointer feedback for a divider drag (used while the pointer is outside
-    /// any window event delivery). `screen` is in physical screen pixels.
-    pub(crate) fn drag_split_to(&mut self, screen: Point) -> bool {
+    /// Global-pointer feedback for a drag (used while the pointer is outside any
+    /// window event delivery). `screen` is in physical screen pixels.
+    pub(crate) fn drag_pointer_to(&mut self, screen: Point) -> bool {
         let Ok(origin) = self.window.inner_position() else {
             return false;
         };
@@ -696,11 +866,11 @@ impl WindowState {
             x: screen.x - origin.x,
             y: screen.y - origin.y,
         };
-        self.apply_split_pointer(point)
+        self.apply_pointer_drag(point)
     }
 
-    pub(crate) fn end_split_drag(&mut self) {
-        self.split_drag = None;
+    pub(crate) fn end_pointer_drag(&mut self) {
+        self.drag = None;
     }
 
     /// Mouse wheel over the terminal scrolls the focused pane.
@@ -723,6 +893,8 @@ impl WindowState {
 
         let content = self.content_rect();
         let gap = self.splitter_px();
+        let scrollbar_width = self.scrollbar_width();
+        let scrollbar_margin = self.scrollbar_margin();
         let size = self.window.inner_size();
         let width =
             std::num::NonZeroU32::new(size.width).unwrap_or(std::num::NonZeroU32::new(1).unwrap());
@@ -903,8 +1075,10 @@ impl WindowState {
         let clear = bar_px.min(h) * w;
         bytes[..clear].fill([12, 12, 14, 255]);
 
-        // Terminal panes first, then dividers and the focus outline, then egui on top.
+        // Terminal panes first, then dividers, scrollbars and the focus outline, then
+        // egui on top.
         let mut divider_rects: Vec<Rect> = Vec::new();
+        let mut scrollbar_rects: Vec<(Rect, Rect)> = Vec::new();
         let mut focused_rect: Option<Rect> = None;
         if let Some(tab) = self.tabs.get_mut(self.active) {
             let info = layout::compute(&tab.layout, content, gap);
@@ -915,6 +1089,18 @@ impl WindowState {
                 if let Some(canvas) = pane.canvas.as_ref() {
                     blit_pane(bytes, w, h, pane.rect, canvas);
                 }
+                let (history, offset) = pane.session.terminal.scrollback();
+                let rows = pane.session.terminal.rows();
+                if let Some(geometry) = layout::scrollbar_geometry(
+                    pane.rect,
+                    scrollbar_width,
+                    scrollbar_margin,
+                    rows,
+                    history,
+                    offset,
+                ) {
+                    scrollbar_rects.push((geometry.track, geometry.thumb));
+                }
             }
             for divider in &info.dividers {
                 divider_rects.push(divider.rect);
@@ -923,6 +1109,10 @@ impl WindowState {
         }
         for rect in divider_rects {
             fill_rect(bytes, w, h, rect, [40, 44, 52, 255]);
+        }
+        for (track, thumb) in scrollbar_rects {
+            fill_rect(bytes, w, h, track, [32, 34, 40, 255]);
+            fill_rect(bytes, w, h, thumb, [110, 112, 124, 255]);
         }
         if let Some(rect) = focused_rect {
             if self
@@ -1122,6 +1312,51 @@ impl WindowState {
         self.cancel_pointer = true;
     }
 
+    fn copy_selection(&mut self) {
+        let text = self.tabs.get(self.active).and_then(|tab| {
+            tab.panes
+                .iter()
+                .find(|pane| pane.id == tab.focused_pane)
+                .and_then(|pane| pane.session.terminal.selection_text())
+        });
+        if let Some(text) = text {
+            if !text.is_empty() {
+                let _ = crate::clipboard::set_text(&text);
+            }
+        }
+    }
+
+    fn paste_clipboard(&mut self) {
+        let Some(text) = crate::clipboard::get_text() else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        let wrote = match self.tabs.get_mut(self.active) {
+            Some(tab) => match tab.focused_pane_mut() {
+                Some(pane) => {
+                    let bytes = if pane.session.terminal.bracketed_paste() {
+                        let mut bytes = Vec::with_capacity(text.len() + 12);
+                        bytes.extend_from_slice(b"\x1b[200~");
+                        bytes.extend_from_slice(text.as_bytes());
+                        bytes.extend_from_slice(b"\x1b[201~");
+                        bytes
+                    } else {
+                        text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+                    };
+                    pane.session.write(&bytes);
+                    true
+                }
+                None => false,
+            },
+            None => false,
+        };
+        if wrote {
+            self.next_frame = Instant::now();
+        }
+    }
+
     pub(crate) fn key(&mut self, event: &KeyEvent) {
         if event.state != ElementState::Pressed {
             return;
@@ -1150,6 +1385,14 @@ impl WindowState {
                 }
                 if text.eq_ignore_ascii_case("q") {
                     self.close_focused_pane();
+                    return;
+                }
+                if text.eq_ignore_ascii_case("c") {
+                    self.copy_selection();
+                    return;
+                }
+                if text.eq_ignore_ascii_case("v") {
+                    self.paste_clipboard();
                     return;
                 }
             }

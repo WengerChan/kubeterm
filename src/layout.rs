@@ -308,6 +308,67 @@ fn walk(layout: &Layout, area: Rect, gap: i32, out: &mut LayoutInfo) {
     }
 }
 
+/// Scrollbar track and thumb inside a pane rectangle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrollbarGeometry {
+    pub track: Rect,
+    pub thumb: Rect,
+}
+
+/// Lays out a scrollbar along the right edge of `area` when there is scrollback.
+/// `offset` follows the grid convention: 0 is the tail, `history` is the top.
+pub fn scrollbar_geometry(
+    area: Rect,
+    width: i32,
+    margin: i32,
+    viewport_lines: usize,
+    history: usize,
+    offset: usize,
+) -> Option<ScrollbarGeometry> {
+    if history == 0 || viewport_lines == 0 || width <= 0 || area.height <= margin * 2 {
+        return None;
+    }
+    let track = Rect {
+        x: area.x + area.width - width,
+        y: area.y + margin,
+        width,
+        height: area.height - margin * 2,
+    };
+    if track.height <= 0 {
+        return None;
+    }
+    let total = (viewport_lines + history) as f32;
+    let min_thumb = 16.min(track.height).max(1);
+    let thumb_height = ((track.height as f32 * viewport_lines as f32 / total).round() as i32)
+        .clamp(min_thumb, track.height);
+    let travel = track.height - thumb_height;
+    let offset = offset.min(history);
+    let thumb_y =
+        track.y + ((travel as f32) * ((history - offset) as f32 / history as f32)).round() as i32;
+    let thumb = Rect {
+        x: track.x,
+        y: thumb_y,
+        width,
+        height: thumb_height,
+    };
+    Some(ScrollbarGeometry { track, thumb })
+}
+
+/// The scrollback offset (0 = tail) a drag to `pointer_y` would give when the thumb
+/// is centered on the pointer.
+pub fn scrollbar_offset(geometry: &ScrollbarGeometry, history: usize, pointer_y: i32) -> usize {
+    if history == 0 {
+        return 0;
+    }
+    let travel = geometry.track.height - geometry.thumb.height;
+    if travel <= 0 {
+        return 0;
+    }
+    let y = (pointer_y - geometry.track.y - geometry.thumb.height / 2).clamp(0, travel);
+    let ratio = y as f32 / travel as f32;
+    ((1.0 - ratio) * history as f32).round() as usize
+}
+
 /// The nearest pane in `direction` from `current`, by center distance with a
 /// penalty for drifting off-axis.
 pub fn neighbor(info: &LayoutInfo, current_id: u64, direction: Direction) -> Option<u64> {
@@ -479,6 +540,43 @@ mod tests {
         // Far outside clamps to 5%/95%, never to zero-width panes.
         assert!((divider.ratio_at(Point { x: -500, y: 40 }) - 0.05).abs() < 1e-6);
         assert!((divider.ratio_at(Point { x: 500, y: 40 }) - 0.95).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_scrollbar_appears_only_with_history_and_moves_from_tail_to_top() {
+        let pane = Rect {
+            x: 10,
+            y: 40,
+            width: 200,
+            height: 300,
+        };
+        assert!(scrollbar_geometry(pane, 6, 2, 30, 0, 0).is_none());
+        let tail = scrollbar_geometry(pane, 6, 2, 30, 100, 0).unwrap();
+        let top = scrollbar_geometry(pane, 6, 2, 30, 100, 100).unwrap();
+        assert_eq!(tail.track.x, 204);
+        assert_eq!(
+            tail.thumb.y + tail.thumb.height,
+            tail.track.y + tail.track.height
+        );
+        assert_eq!(top.thumb.y, top.track.y);
+        assert!(tail.thumb.height >= 16);
+        assert!(tail.thumb.height < tail.track.height);
+    }
+
+    #[test]
+    fn dragging_the_scrollbar_thumb_maps_pointer_to_offset() {
+        let pane = Rect {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 200,
+        };
+        let geometry = scrollbar_geometry(pane, 6, 2, 40, 60, 0).unwrap();
+        let mid = geometry.track.y + geometry.track.height / 2;
+        let offset = scrollbar_offset(&geometry, 60, mid);
+        assert!((25..=35).contains(&offset), "midpoint offset was {offset}");
+        assert_eq!(scrollbar_offset(&geometry, 60, -1000), 60);
+        assert_eq!(scrollbar_offset(&geometry, 60, 10000), 0);
     }
 
     #[test]

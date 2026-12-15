@@ -174,7 +174,9 @@ impl Canvas {
         let y0 = row * self.cell_h;
         let y1 = ((row + 1) * self.cell_h).min(self.height);
         for (col, cell) in cells.iter().enumerate().take(self.cols) {
-            let inverse = cell.flags.contains(Flags::INVERSE);
+            // Selection toggles the colour pair like SGR inverse, so selected cells
+            // stand out without a second palette.
+            let inverse = cell.flags.contains(Flags::INVERSE) ^ cell.selected;
             let bg = if inverse {
                 color_to_rgb(cell.fg, FG)
             } else {

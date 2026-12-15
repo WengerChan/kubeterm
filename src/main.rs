@@ -11,6 +11,7 @@
 //! outside every window never reaches the window that started the drag.
 
 mod canvas;
+mod clipboard;
 mod config;
 mod drag;
 mod layout;
@@ -505,7 +506,7 @@ impl ApplicationHandler for App {
         let now = Instant::now();
         // While a tab or divider is dragged, poll the real pointer: releases over
         // another window or outside every window never reach the source window.
-        let splitting = self.windows.values().any(|win| win.split_dragging());
+        let splitting = self.windows.values().any(|win| win.pointer_dragging());
         if self.drag.is_some() || splitting {
             if let Some((x, y, down)) = pointer::global_pointer() {
                 let screen = Point { x, y };
@@ -529,16 +530,16 @@ impl ApplicationHandler for App {
                         }
                     }
                 }
-                let splitting = self.windows.values().any(|win| win.split_dragging());
+                let splitting = self.windows.values().any(|win| win.pointer_dragging());
                 if splitting {
                     for win in self.windows.values_mut() {
-                        if win.split_dragging() {
-                            let changed = win.drag_split_to(screen);
+                        if win.pointer_dragging() {
+                            let changed = win.drag_pointer_to(screen);
                             if changed {
                                 win.window.request_redraw();
                             }
                             if !down {
-                                win.end_split_drag();
+                                win.end_pointer_drag();
                                 win.window.request_redraw();
                             }
                         }

@@ -13,8 +13,10 @@ use std::sync::mpsc::Sender;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::{Cell, Flags};
-use alacritty_terminal::term::{Config, Term};
+use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, Processor};
 
 /// One cell of the visible screen: the character and what it is painted with.
@@ -24,6 +26,7 @@ pub struct CellData {
     pub fg: Color,
     pub bg: Color,
     pub flags: Flags,
+    pub selected: bool,
 }
 
 struct Screen {
@@ -109,6 +112,60 @@ impl Terminal {
         });
     }
 
+    /// The scrollback size and the current display offset (0 = tail, history = top).
+    pub fn scrollback(&self) -> (usize, usize) {
+        let grid = self.term.grid();
+        (grid.history_size(), grid.display_offset())
+    }
+
+    /// Moves the view to an absolute scrollback offset; returns whether it changed.
+    pub fn scroll_to(&mut self, offset: usize) -> bool {
+        let (history, current) = self.scrollback();
+        let target = offset.min(history);
+        if target == current {
+            return false;
+        }
+        let delta = target as i32 - current as i32;
+        self.term.scroll_display(Scroll::Delta(delta));
+        true
+    }
+
+    /// Converts a visible cell to a grid point that stays anchored while the view
+    /// scrolls. The line is negative in the scrollback, exactly as alacritty stores it.
+    pub fn point_at(&self, viewport_row: usize, col: usize) -> (i32, usize) {
+        let offset = self.term.grid().display_offset() as i32;
+        let col = col.min(self.cols.saturating_sub(1));
+        (viewport_row as i32 - offset, col)
+    }
+
+    /// Selects the inclusive range between two grid points (either order).
+    pub fn select_range(&mut self, a: (i32, usize), b: (i32, usize)) {
+        // A simple selection is ordered: start Side::Left includes its cell, end
+        // Side::Right includes its cell. Normalize so dragging backwards works.
+        let (start, end) = if a <= b { (a, b) } else { (b, a) };
+        let start_col = Column(start.1.min(self.cols.saturating_sub(1)));
+        let end_col = Column(end.1.min(self.cols.saturating_sub(1)));
+        let mut selection = Selection::new(
+            SelectionType::Simple,
+            Point::new(Line(start.0), start_col),
+            Side::Left,
+        );
+        selection.update(Point::new(Line(end.0), end_col), Side::Right);
+        self.term.selection = Some(selection);
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.term.selection = None;
+    }
+
+    pub fn selection_text(&self) -> Option<String> {
+        self.term.selection_to_string()
+    }
+
+    pub fn bracketed_paste(&self) -> bool {
+        self.term.mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
     pub fn cols(&self) -> usize {
         self.cols
     }
@@ -123,8 +180,16 @@ impl Terminal {
     pub fn snapshot(&self, out: &mut Vec<Vec<CellData>>) {
         out.clear();
         out.resize_with(self.rows, Vec::new);
+        let offset = self.term.grid().display_offset() as i32;
+        let selection = self
+            .term
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.to_range(&self.term));
         for indexed in self.term.grid().display_iter() {
-            let row = indexed.point.line.0;
+            // display_iter yields real grid lines (negative in scrollback); the
+            // viewport row is the line shifted by the current scroll offset.
+            let row = indexed.point.line.0 + offset;
             if row < 0 || row as usize >= self.rows {
                 continue;
             }
@@ -135,11 +200,16 @@ impl Terminal {
             } else {
                 cell.c
             };
+            let selected = selection
+                .as_ref()
+                .map(|range| range.contains(indexed.point))
+                .unwrap_or(false);
             out[row as usize].push(CellData {
                 ch,
                 fg: cell.fg,
                 bg: cell.bg,
                 flags,
+                selected,
             });
         }
         for row in out.iter_mut() {
@@ -150,6 +220,7 @@ impl Terminal {
                     fg: Color::Named(alacritty_terminal::vte::ansi::NamedColor::Foreground),
                     bg: Color::Named(alacritty_terminal::vte::ansi::NamedColor::Background),
                     flags: Flags::empty(),
+                    selected: false,
                 },
             );
         }
@@ -215,6 +286,69 @@ mod tests {
         term.snapshot(&mut rows);
         assert!(matches!(rows[0][0].fg, Color::Named(_)));
         assert_ne!(rows[0][0].fg, rows[0][4].fg);
+    }
+
+    #[test]
+    fn snapshot_shows_scrollback_at_the_requested_offset() {
+        let (mut term, _rx) = terminal(10, 3);
+        term.feed(b"a\r\nb\r\nc\r\nd\r\ne");
+        let mut rows = Vec::new();
+        term.snapshot(&mut rows);
+        assert_eq!(line(&rows[0]), "c");
+        assert_eq!(line(&rows[2]), "e");
+        assert_eq!(term.scrollback(), (2, 0));
+        assert!(term.scroll_to(2));
+        term.snapshot(&mut rows);
+        assert_eq!(line(&rows[0]), "a");
+        assert_eq!(line(&rows[2]), "c");
+        assert!(term.scroll_to(0));
+        term.snapshot(&mut rows);
+        assert_eq!(line(&rows[0]), "c");
+    }
+
+    #[test]
+    fn selecting_cells_marks_them_and_returns_the_text() {
+        let (mut term, _rx) = terminal(10, 2);
+        term.feed(b"hello\r\nworld");
+        let start = term.point_at(0, 0);
+        let end = term.point_at(0, 4);
+        term.select_range(start, end);
+        assert_eq!(term.selection_text().as_deref(), Some("hello"));
+        // Dragging backwards gives the same selection.
+        term.select_range(end, start);
+        assert_eq!(term.selection_text().as_deref(), Some("hello"));
+        let mut rows = Vec::new();
+        term.snapshot(&mut rows);
+        assert!(rows[0][0].selected);
+        assert!(rows[0][4].selected);
+        assert!(!rows[0][5].selected);
+        assert!(!rows[1][0].selected);
+        term.clear_selection();
+        assert_eq!(term.selection_text(), None);
+    }
+
+    #[test]
+    fn selection_anchors_follow_scrollback_lines() {
+        let (mut term, _rx) = terminal(10, 3);
+        term.feed(b"a\r\nb\r\nc\r\nd\r\ne");
+        // Select the top visible line ("c"), then scroll to the top: the selection
+        // is anchored to the grid line, not the viewport row.
+        let start = term.point_at(0, 0);
+        let end = term.point_at(0, 0);
+        term.select_range(start, end);
+        term.scroll_to(2);
+        let mut rows = Vec::new();
+        term.snapshot(&mut rows);
+        assert!(!rows[0][0].selected);
+        assert!(rows[2][0].selected);
+    }
+
+    #[test]
+    fn bracketed_paste_mode_is_visible_to_the_ui() {
+        let (mut term, _rx) = terminal(10, 2);
+        assert!(!term.bracketed_paste());
+        term.feed(b"\x1b[?2004h");
+        assert!(term.bracketed_paste());
     }
 
     #[test]
