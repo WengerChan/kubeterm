@@ -52,6 +52,8 @@
 | D19 | 一个 kubeconfig 里多个 context 时，会话启动时派生一份临时 kubeconfig，钉住 `current-context` 与默认 namespace | `helm`、`k9s`、脚本看到的都是同一个集群；配置目录里的原文件不被改写 | 多一个临时文件的生命周期；相对路径要处理（见 §7.1） |
 | D20 | 二进制查找顺序：`~/.kubeterm/bin` 存在就用它，否则用 exe 旁的 `bin/`（winpty DLL 始终在 exe 旁） | 绿色 zip 解压即用；用户目录只放集群配置 | 两套位置，文档要说清；用户自己放 bin 后行为会切换 |
 | D21 | `kubeterm.exe --smoke`：无窗口跑一次本地会话并打印终端屏幕，供 CI 和 WinRM 里的服务器验证 | 服务会话、CI runner、WinRM 都没有桌面但能跑 winpty | 只覆盖本地 shell 一条路径 |
+| D22 | 每个会话的 PATH 前缀 = 该连接选中的 kubectl 目录 + `bin/tools` | 用户要能直接敲 `kubectl get pods`，而不是完整路径；也保证脚本/子进程拿到同一个版本 | PATH 随会话变化；本地 tab 用默认 kubectl |
+| D23 | 一套自绘深色主题（`src/theme.rs`）与自绘 tab 条：圆角 tab、连接色圆点、活动 tab 融入终端背景、hover 才显示关闭钮、右下角三个低调动作；对话框居中 | 默认 egui 控件成片灰色按钮，像临时拼的；用户要求好看 | chrome 需自己维护布局与命中判定 |
 
 ## 5. 形态
 
