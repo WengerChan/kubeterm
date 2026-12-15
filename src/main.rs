@@ -605,9 +605,20 @@ impl ApplicationHandler for App {
         if self.running.is_some() {
             return;
         }
-        let attributes = Window::default_attributes()
+        // Centre on the primary monitor: Windows picks an arbitrary spot otherwise,
+        // and on a 1440x900 RDP desktop that can put the window off-screen.
+        let mut attributes = Window::default_attributes()
             .with_title("kubeterm")
             .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 800.0));
+        if let Some(monitor) = event_loop.primary_monitor() {
+            let size = monitor.size();
+            let origin = monitor.position();
+            let width = (1280.0 * window_scale(event_loop) as f64) as i32;
+            let height = (800.0 * window_scale(event_loop) as f64) as i32;
+            let x = origin.x + (size.width as i32 - width).max(0) / 2;
+            let y = origin.y + (size.height as i32 - height).max(0) / 2;
+            attributes = attributes.with_position(winit::dpi::PhysicalPosition::new(x, y));
+        }
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(error) => {
@@ -816,6 +827,16 @@ fn smoke() -> i32 {
         eprintln!("smoke: the shell never echoed the marker");
         1
     }
+}
+
+/// The monitor scale factor, used to place the window in physical pixels.
+fn window_scale(event_loop: &ActiveEventLoop) -> f64 {
+    // winit replaces `primary_monitor().scale_factor()` with the monitor's scale; it
+    // is only needed before a window exists, so a plain 1.0 fallback is fine.
+    event_loop
+        .primary_monitor()
+        .map(|monitor| monitor.scale_factor())
+        .unwrap_or(1.0)
 }
 
 fn main() {
