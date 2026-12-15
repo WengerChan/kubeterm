@@ -6,7 +6,7 @@
 |---|---|---|
 | P1 | `alacritty_terminal` 能不能把 kubectl 那种字节流解析成可渲染的单元格网格（含颜色、宽字符、滚动） | ✅ 已在本机（macOS）跑通，5 个断言全绿 |
 | P2 | winpty 能不能在 Server 2016 上给子进程一个真 TTY，并注入我们的 `KUBECONFIG` | ✅ 已在目标机（build 14393，session 0）跑通；CI 的 windows-2022 也绿 |
-| P3 | egui 在 RDP 会话里刷新一个满屏滚动的终端够不够快 | ⚠️ GPU 两条路都失败；CPU 光栅能跑（帧时间达标）但刷屏时吃满一核 |
+| P3 | egui 在 RDP 会话里刷新一个满屏滚动的终端够不够快 | ✅ 通过（自写窗口循环 + 终端画布 + 按行滚动；60fps 刷屏 CPU 43%） |
 
 P2 和 P3 都需要那台服务器，这正是这份文档的作用：把"要跑什么、看到什么算过"写死，避免在实现期才发现地基不对。
 
@@ -185,60 +185,48 @@ verdict: FAIL (window did not open: egui_glow: OpenGL: egui_glow requires opengl
 
 用 `egui_software_backend` 做了 CPU 版探针（`spike/cpu-probe`，独立 crate，钉 egui 0.34），阶段与判据与 GPU 版完全一致，输出 `%TEMP%\kubeterm-render-probe-cpu.txt`。
 
-**结果（2016 RDP，1280×800，200 列 × 50 行等宽网格，2026-12-14）：**
+### CPU 光栅的三轮测量（2016 RDP，1280×800，13px 等宽，终端画布）
+
+**第一轮：后端自带的窗口循环。** wgpu/glow 都不通之后用 `egui_software_backend` 0.0.3 自带 runner，帧时间达标但 CPU 每段 99%——它收到 `request_repaint_after` 后核对 pass 号就立刻 `request_redraw()`，没等 deadline，idle 也跑 121fps。
+
+**第二轮：自己写窗口循环。** 换成 winit + egui-winit + softbuffer，按 `FullOutput.repaint_delay` 设 `WaitUntil`，修了三个坑：
+
+- Windows 默认计时器粒度 15.6ms（请求 16ms 得到 31ms、请求 33ms 得到 62ms）→ `timeBeginPeriod(1)`；
+- 下一帧从"画完之后"起算，把渲染成本叠进了间隔（30fps 变 19fps）→ 从本帧开始算；
+- 判据错把帧间隔当帧成本（限帧阶段 34ms 就是节拍本身）→ 改看每帧三段成本之和。
+
+结果：idle 3%，但 flood 仍是 99% CPU——**满屏重绘 17–20ms，几乎全是光栅器 + Present**（layout 0.1ms、egui pass 1.3ms 可以忽略）。光栅器的 tile cache 救不了：滚动时每行 y 坐标都变，所有 tile 都变。
+
+**第三轮：终端自己的画布。** 终端不再经过 egui 绘制网格：自己维护一块 `width×height` 的像素画布，新行到来时 `copy_within` 上移一行、只对底部新行用 fontdue 光栅（字形按字符缓存），然后整块画布 blit 到窗口。
 
 ```
-phase    frames     p50     p95     p99     max   >16.7ms   >33ms     cpu
-idle         15   500.9   501.9   502.1   502.1     73.3%   66.7%      3%
-         work ms p50: layout   7.6  ui   1.0  raster   6.5 | work p95: raster   8.3
-typing      290    16.7    19.1    21.7    27.5     51.7%    0.0%     53%
-         work ms p50: layout   0.8  ui   0.9  raster   7.4 | work p95: raster  16.0
-flood       260    19.2    21.9    24.3    29.7     91.5%    0.0%     99%
-         work ms p50: layout   0.1  ui   1.2  raster  17.4 | work p95: raster  20.0
-flood30     147    34.1    34.3    35.2    36.4    100.0%   66.7%     55%
-         work ms p50: layout   0.1  ui   1.3  raster  17.6 | work p95: raster  20.3
+phase    frames   p50    p95    p99    cpu   每帧成本: layout / ui / raster
+idle         12  501.0                                  2%
+typing      294   16.7   17.7   18.5    41%      0.0 / 0.1 / 7.0 ms
+flood60     280   17.6   18.6   18.8    43%      0.9 / 0.1 / 7.1 ms
+flood30     144   34.3   35.4   36.1    24%      0.9 / 0.1 / 7.2 ms
+verdict: PASS
 ```
 
-（`>16.7ms` / `>33ms` 两列是**帧间隔**占比。对限帧阶段它们没有意义——34ms 就是 30fps 的节拍本身；判定要看 `work` 那一行的每帧成本。这一点第一版报告写错了判据，已修。）
+**结论：**
 
-**怎么读。**
+- 每帧成本从 18ms 降到 **7ms**：文字排版 0.9ms（只画新进入的一行），其余是整窗 blit（memcpy）+ GDI present。这 7ms 是新的地板，还能再降（只 blit 脏矩形、避免整窗 present），但不是必要。
+- **60fps 满屏刷屏 CPU 43%**（< 50% 的判据），30fps 24%，idle 2%，**全部达标**。
+- 终端网格脱离 egui 是架构性的决定：终端本来就要自己管滚动、选中、光标，egui 继续管标签栏/设置等外围 UI。
+- P1（VT 解析）、P2（winpty 真 TTY）、P3（渲染）**全部通过**。
 
-1. **文字排版和 egui 都不贵**：layout 0.1–0.8ms、ui（pass + tessellation）1.0–1.3ms。
-2. **瓶颈是光栅化 + Present**：满屏重绘 17–20ms，占一帧的 94%。这是 1280×800 个像素、13px 等宽字、满屏 200×50 的代价。
-3. **限帧到 30fps 确实有效**：CPU 从 99% 降到 55%，帧间隔稳定在 34ms；但**仍未过 50% 那条线**。
-4. idle 只剩 3% CPU（15 帧 / 5 秒），说明我们自己的循环节流是对的——上一版 99% 是后端 runner 不守 deadline 的锅。
+**仍然没有验证的（实现期首批要碰）：**
 
-**所以还差一步：把"满屏重绘"变成"只重绘变了的行"。**
-
-光栅器的 tile cache 帮不上忙：滚动时每一行的 y 都变了，所有 tile 都会被判为变化。真正有效的做法是**自己维护一块终端画布**：
-
-- 画布尺寸 = 终端区域，内容只在行变化时更新；
-- 新行到来：把画布整体上移一行（memmove，约 1–2ms），只把新的一行光栅进画布底部（一行约 0.4ms）；
-- 再把画布 blit 到窗口缓冲（memcpy + present）；
-- 这样 flood 每帧成本从 18ms 降到约 3ms，30fps 下 CPU 约 10%。
-
-代价：终端区域不再经过 egui 的绘制管线（egui 继续管标签栏、设置等外围 UI），z 序和裁剪要自己处理。这正是产品形态需要的——终端本来就要自己管滚动与选中。
-
-**调度说明**：这次是 WinRM 里建的计划任务，带 `/it` 跑在 session 2 的交互会话里（`schtasks /run`），所以没让你双击。
-
-### 旧记录：原计划的测法
-
-这一项不能用单元测试代替，必须在 RDP 会话里量。
-
-候选渲染后端：
-
-| 后端 | 在 2016 + RDP 下的预期 | 备注 |
-|---|---|---|
-| wgpu → D3D12 WARP（软件光栅） | 能用，但每帧成本高 | 2016 有 D3D12 运行时，没有 GPU 直通时走 WARP |
-| glow → OpenGL | 大概率只有 1.1，不可用 | RDP 默认不提供现代 OpenGL |
-| egui 网格 + 自写 CPU 光栅（tiny-skia） | 最稳，可控 | 需自己写字形缓存与脏区重绘 |
-
-建议的测法：一个 80×24 的窗口里持续 `cat` 一个 200KB 文件（或 `yes` 限速），用 `(Get-Date)` 包住 30 秒，观察窗口是否跟得上、CPU 占用多少；同时记录 RDP 带宽。判据：**滚动时输入不卡、CPU 单核不超过 50%**。达不到就退回 CPU 光栅。
-
----
+- 多窗口与 Chrome 式拖标签（现在的循环是单窗口；拖拽判定要自己做）。
+- 真实 `kubectl exec -it` / vim 在 winpty 下的交互与 resize 重绘。
+- 中文等宽字体的 2:1 对齐（现在探针用的是 egui 自带 Hack，只覆盖 ASCII；产品要内嵌 CJK 等宽字体子集）。
 
 ## 结论怎么用
 
-- P2 不过：切到"启动 conhost 窗口"的退路，客户端退回连接管理器（设计文档第 8 节已列）。
-- P3 不过：换 CPU 光栅，UI 代码不用改（渲染器本来就在 term 之后）。
-- 两项都过：才进入 PRD 与目录结构；那时再谈实现顺序。
+三项都过了：**可以进入 PRD 与目录结构**。
+
+- P1 过 → VT 解析直接用 `alacritty_terminal`，渲染读取单元格网格。
+- P2 过 → 2016 上用 winpty 后端，2019+ 自动走 ConPTY。
+- P3 过 → CPU 光栅 + 终端画布；有 GPU 的机器以后可挂 wgpu（同一套 egui/网格，渲染器可换）。
+
+第一批实现要按顺序碰的三件事：winpty 后端补全（含 `exec -it`/resize 实测）、窗口循环移植成产品骨架（含多窗口/拖标签）、终端画布接入真实 `alacritty_terminal` 网格（现在是探针的合成文本）。
