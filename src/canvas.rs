@@ -202,15 +202,19 @@ impl Canvas {
         }
     }
 
-    /// True when screen[i] equals previous[i-1] for every row below the first: the
-    /// content scrolled up one line.
+    /// True when the content scrolled *up* one line: the new row i is the old row
+    /// i+1 for every row except the last (which is newly drawn). This is the same
+    /// direction `scroll_up_one_row` moves pixels. The old comparison used
+    /// previous[i-1] (a downward shift) and so fired on repeated prompt lines --
+    /// Enter in a fresh shell repeated `~ #` on the next row, the canvas scrolled
+    /// the prompt off instead of drawing the new one.
     fn scrolled_by_one(&self, screen: &[Vec<CellData>], previous: &[Vec<CellData>]) -> bool {
         screen.len() == self.rows
             && screen
                 .iter()
+                .take(self.rows.saturating_sub(1))
                 .enumerate()
-                .skip(1)
-                .all(|(row, cells)| cells == &previous[row - 1])
+                .all(|(row, cells)| cells == &previous[row + 1])
     }
 
     fn scroll_up_one_row(&mut self) {
@@ -473,6 +477,85 @@ mod tests {
         assert!(
             canvas.pixels[..top].iter().any(|pixel| pixel != &bg),
             "top row should contain the prompt after drawing over a blank screen"
+        );
+    }
+
+    #[test]
+    fn repeated_prompt_rows_are_not_mistaken_for_a_scroll() {
+        // Enter in a fresh shell repeats the prompt one row lower: new[1] equals
+        // old[0]. The old scrolled_by_one compared this downward shift and then
+        // scroll_up_one_row moved pixels the other way, wiping the prompt.
+        let font = Arc::new(Canvas::parse_font(crate::config::bundled_font()).unwrap());
+        let palette = test_palette();
+        let mut canvas = Canvas::new_with_font(200, 100, font, None, 14.0, palette.clone());
+        let blank_cell = || CellData {
+            ch: ' ',
+            fg: Color::Named(NamedColor::Foreground),
+            bg: Color::Named(NamedColor::Background),
+            flags: Flags::empty(),
+            selected: false,
+        };
+        let blank = vec![vec![blank_cell(); canvas.cols]; canvas.rows];
+        let mut prompt = blank.clone();
+        prompt[0][0].ch = '~';
+        prompt[0][1].ch = '#';
+        canvas.draw_screen(&prompt, None);
+        let mut next = prompt.clone();
+        next[1][0].ch = '~';
+        next[1][1].ch = '#';
+        canvas.draw_screen(&next, Some(&prompt));
+
+        let row_h = canvas.cell_h * canvas.width;
+        let bg = [
+            palette.background[0],
+            palette.background[1],
+            palette.background[2],
+            255,
+        ];
+        assert!(
+            canvas.pixels[..row_h].iter().any(|pixel| pixel != &bg),
+            "the first prompt row must survive a repeated-prompt redraw"
+        );
+        assert!(
+            canvas.pixels[row_h..2 * row_h]
+                .iter()
+                .any(|pixel| pixel != &bg),
+            "the new prompt row must be drawn"
+        );
+    }
+
+    #[test]
+    fn a_real_scroll_up_still_matches_a_full_redraw() {
+        let font = Arc::new(Canvas::parse_font(crate::config::bundled_font()).unwrap());
+        let palette = test_palette();
+        let mut canvas = Canvas::new_with_font(200, 100, font.clone(), None, 14.0, palette.clone());
+        let blank_cell = || CellData {
+            ch: ' ',
+            fg: Color::Named(NamedColor::Foreground),
+            bg: Color::Named(NamedColor::Background),
+            flags: Flags::empty(),
+            selected: false,
+        };
+        let blank = vec![vec![blank_cell(); canvas.cols]; canvas.rows];
+        let mut previous = blank.clone();
+        for (row, letter) in ['A', 'B', 'C', 'D'].into_iter().enumerate() {
+            previous[row][0].ch = letter;
+        }
+        canvas.draw_screen(&previous, None);
+
+        // Output scrolled everything up one row and appended a new bottom line.
+        let mut screen = blank.clone();
+        for row in 0..3 {
+            screen[row] = previous[row + 1].clone();
+        }
+        screen[3][0].ch = 'Z';
+        canvas.draw_screen(&screen, Some(&previous));
+
+        let mut fresh = Canvas::new_with_font(200, 100, font, None, 14.0, palette);
+        fresh.draw_screen(&screen, None);
+        assert_eq!(
+            canvas.pixels, fresh.pixels,
+            "scroll blit must equal a full redraw"
         );
     }
 }
