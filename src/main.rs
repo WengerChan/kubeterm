@@ -13,6 +13,7 @@
 mod canvas;
 mod config;
 mod drag;
+mod layout;
 mod logs;
 mod pointer;
 mod pty;
@@ -257,7 +258,7 @@ impl App {
             .unwrap_or(true);
         if let Some(target) = self.windows.get_mut(&target_id) {
             target.add_tab(tab);
-            target.ensure_canvas();
+            target.update_layout();
             target.redraw_active();
             target.refresh_title();
             target.window.focus_window();
@@ -265,7 +266,7 @@ impl App {
         if source_empty {
             self.close_window(event_loop, source);
         } else if let Some(win) = self.windows.get_mut(&source) {
-            win.ensure_canvas();
+            win.update_layout();
             win.redraw_active();
             win.refresh_title();
         }
@@ -311,7 +312,7 @@ impl App {
             .unwrap_or(true);
         if let Some(new_win) = self.windows.get_mut(&new_id) {
             new_win.add_tab(tab);
-            new_win.ensure_canvas();
+            new_win.update_layout();
             new_win.redraw_active();
             new_win.refresh_title();
             new_win.window.focus_window();
@@ -319,7 +320,7 @@ impl App {
         if source_empty {
             self.close_window(event_loop, source);
         } else if let Some(win) = self.windows.get_mut(&source) {
-            win.ensure_canvas();
+            win.update_layout();
             win.redraw_active();
             win.refresh_title();
         }
@@ -332,9 +333,7 @@ impl App {
         let Some(win) = self.windows.remove(&window_id) else {
             return;
         };
-        for tab in &win.tabs {
-            tab.session.kill();
-        }
+        win.kill_all();
         self.order.retain(|id| *id != window_id);
         if self
             .drag
@@ -433,12 +432,9 @@ impl ApplicationHandler for App {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => *y as f32 * 3.0,
                     winit::event::MouseScrollDelta::PixelDelta(pos) => pos.y as f32 / 20.0,
                 };
-                if let Some(win) = self.windows.get_mut(&window_id) {
-                    if let Some(tab) = win.tabs.get_mut(win.active) {
-                        if lines != 0.0 {
-                            tab.session.scroll(lines.round() as isize);
-                            win.redraw_active();
-                        }
+                if lines != 0.0 {
+                    if let Some(win) = self.windows.get_mut(&window_id) {
+                        win.scroll_focused(lines.round() as isize);
                     }
                 }
             }
@@ -449,6 +445,9 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                if let Some(win) = self.windows.get_mut(&window_id) {
+                    win.cursor_moved((position.x, position.y));
+                }
                 // Fallback for platforms without a global pointer: a move over any
                 // window gives the pointer in that window local physical pixels.
                 if self.drag.is_some() {
@@ -465,10 +464,24 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if self.drag.is_none() {
+                    if let Some(win) = self.windows.get_mut(&window_id) {
+                        win.mouse_pressed();
+                    }
+                }
+            }
+            WindowEvent::MouseInput {
                 state: ElementState::Released,
                 button: MouseButton::Left,
                 ..
             } => {
+                if let Some(win) = self.windows.get_mut(&window_id) {
+                    win.mouse_released();
+                }
                 if self.drag.is_some() {
                     let pointer = pointer::global_pointer()
                         .map(|(x, y, _)| Point { x, y })
@@ -490,27 +503,45 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
-        // While a tab is dragged, poll the real pointer: releases over another window
-        // or outside every window never reach the source window.
-        if self.drag.is_some() {
+        // While a tab or divider is dragged, poll the real pointer: releases over
+        // another window or outside every window never reach the source window.
+        let splitting = self.windows.values().any(|win| win.split_dragging());
+        if self.drag.is_some() || splitting {
             if let Some((x, y, down)) = pointer::global_pointer() {
-                let mut moved = false;
-                if let Some(drag) = self.drag.as_mut() {
-                    let next = Point { x, y };
-                    if drag.pointer != next {
-                        drag.pointer = next;
-                        moved = true;
+                let screen = Point { x, y };
+                if self.drag.is_some() {
+                    let mut moved = false;
+                    if let Some(drag) = self.drag.as_mut() {
+                        if drag.pointer != screen {
+                            drag.pointer = screen;
+                            moved = true;
+                        }
+                    }
+                    if moved {
+                        for win in self.windows.values() {
+                            win.window.request_redraw();
+                        }
+                    }
+                    if !down {
+                        self.finish_drag(event_loop, screen);
+                        if self.windows.is_empty() {
+                            return;
+                        }
                     }
                 }
-                if moved {
-                    for win in self.windows.values() {
-                        win.window.request_redraw();
-                    }
-                }
-                if !down {
-                    self.finish_drag(event_loop, Point { x, y });
-                    if self.windows.is_empty() {
-                        return;
+                let splitting = self.windows.values().any(|win| win.split_dragging());
+                if splitting {
+                    for win in self.windows.values_mut() {
+                        if win.split_dragging() {
+                            let changed = win.drag_split_to(screen);
+                            if changed {
+                                win.window.request_redraw();
+                            }
+                            if !down {
+                                win.end_split_drag();
+                                win.window.request_redraw();
+                            }
+                        }
                     }
                 }
             }

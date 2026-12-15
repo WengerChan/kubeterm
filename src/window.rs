@@ -1,10 +1,12 @@
 //! One OS window and its tabs.
 //!
 //! The window loop lives in `main`; this module owns everything that is per-window:
-//! the softbuffer surface, its egui context, the terminal canvas, the tab list, and
-//! the dialogs. Tabs (sessions) move between windows on drag, so a window just owns
-//! a `Vec<Tab>`.
+//! the softbuffer surface, its egui context, the terminal canvases, the tab list and
+//! the dialogs. A tab holds a split-pane layout tree and one session per pane; tabs
+//! (with all their panes) move between windows on drag, so a window just owns a
+//! `Vec<Tab>`.
 
+use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,8 +18,9 @@ use winit::window::Window;
 
 use crate::canvas::Canvas;
 use crate::config;
-use crate::drag::WindowArea;
-use crate::session::Session;
+use crate::drag::{Point, Rect, WindowArea};
+use crate::layout::{self, Direction, Layout, Orientation};
+use crate::session::{Identity, Session};
 use crate::term::CellData;
 
 /// Height of the tab bar in logical pixels.
@@ -25,11 +28,197 @@ pub(crate) const BAR_HEIGHT: f32 = 30.0;
 const FONT_SIZE: f32 = 14.0;
 
 static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_PANE_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_SPLIT_ID: AtomicU64 = AtomicU64::new(1);
 
-/// A session plus the stable id a drag can refer to while the tab list changes.
+/// How a tab was created, so a split can start a second session of the same kind
+/// (same connection / same kubeconfig, design D19).
+#[derive(Clone)]
+enum TabSource {
+    Local,
+    Connection(config::Connection),
+    Logs {
+        connection: config::Connection,
+        namespace: String,
+        pod: String,
+    },
+}
+
+impl TabSource {
+    fn spawn(&self, cols: usize, rows: usize) -> io::Result<Session> {
+        match self {
+            TabSource::Local => Session::local(cols, rows),
+            TabSource::Connection(connection) => Session::connection(connection, cols, rows),
+            TabSource::Logs {
+                connection,
+                namespace,
+                pod,
+            } => Session::logs(connection, namespace, pod, cols, rows),
+        }
+    }
+}
+
+/// A tab is one connection (or local shell) and its split panes. The identity is
+/// shared by all panes, so the title and future status bar never disagree.
 pub(crate) struct Tab {
     pub(crate) id: u64,
-    pub(crate) session: Session,
+    identity: Identity,
+    source: TabSource,
+    panes: Vec<Pane>,
+    layout: Layout,
+    focused_pane: u64,
+}
+
+/// One terminal pane: a session, its own canvas and cached screen.
+struct Pane {
+    id: u64,
+    session: Session,
+    rect: Rect,
+    canvas: Option<Canvas>,
+    screen: Vec<Vec<CellData>>,
+    previous_screen: Option<Vec<Vec<CellData>>>,
+    dirty: bool,
+}
+
+impl Pane {
+    fn new(id: u64, session: Session, rect: Rect) -> Pane {
+        Pane {
+            id,
+            session,
+            rect,
+            canvas: None,
+            screen: Vec::new(),
+            previous_screen: None,
+            dirty: true,
+        }
+    }
+
+    fn ensure_canvas(&mut self, font: &[u8], cjk: Option<&[u8]>, px: f32) {
+        let width = self.rect.width.max(1) as usize;
+        let height = self.rect.height.max(1) as usize;
+        match self.canvas.as_mut() {
+            Some(canvas) => canvas.resize(width, height),
+            None => self.canvas = Some(Canvas::new(width, height, font, cjk, px)),
+        }
+        if let Some(canvas) = self.canvas.as_ref() {
+            self.session.resize(canvas.cols, canvas.rows);
+        }
+    }
+
+    /// Snapshots the visible screen and paints it. Only the focused pane draws a
+    /// block cursor; the caller marks both panes dirty when focus moves so an old
+    /// cursor is erased by a full redraw.
+    fn redraw(&mut self, focused: bool) {
+        self.screen.clear();
+        self.session.snapshot(&mut self.screen);
+        let cursor = self.session.terminal.cursor();
+        if let Some(canvas) = self.canvas.as_mut() {
+            canvas.draw_screen(&self.screen, self.previous_screen.as_deref());
+            if focused {
+                canvas.draw_cursor(cursor.0, cursor.1, false);
+            }
+        }
+        self.previous_screen = Some(self.screen.clone());
+        self.dirty = false;
+    }
+}
+
+impl Tab {
+    fn new(source: TabSource, cols: usize, rows: usize) -> io::Result<Tab> {
+        let session = source.spawn(cols, rows)?;
+        let identity = session.identity.clone();
+        let pane_id = NEXT_PANE_ID.fetch_add(1, Ordering::Relaxed);
+        let tab_id = NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed);
+        let placeholder = Rect {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        };
+        Ok(Tab {
+            id: tab_id,
+            identity,
+            source,
+            panes: vec![Pane::new(pane_id, session, placeholder)],
+            layout: Layout::leaf(pane_id),
+            focused_pane: pane_id,
+        })
+    }
+
+    fn kill_all(&self) {
+        for pane in &self.panes {
+            pane.session.kill();
+        }
+    }
+
+    fn mark_all_dirty(&mut self) {
+        for pane in self.panes.iter_mut() {
+            pane.dirty = true;
+            pane.previous_screen = None;
+        }
+    }
+
+    fn set_focus(&mut self, pane_id: u64) {
+        if self.focused_pane == pane_id {
+            return;
+        }
+        for id in [self.focused_pane, pane_id] {
+            if let Some(pane) = self.panes.iter_mut().find(|pane| pane.id == id) {
+                pane.dirty = true;
+                pane.previous_screen = None;
+            }
+        }
+        self.focused_pane = pane_id;
+    }
+
+    /// Splits the focused pane and starts a second session of the same source. The
+    /// new pane takes focus; the window resizes everything on the next layout pass.
+    fn add_pane(&mut self, orientation: Orientation, cols: usize, rows: usize) -> io::Result<()> {
+        let new_pane_id = NEXT_PANE_ID.fetch_add(1, Ordering::Relaxed);
+        let split_id = NEXT_SPLIT_ID.fetch_add(1, Ordering::Relaxed);
+        let mut new_layout = self.layout.clone();
+        if !new_layout.split_pane(self.focused_pane, orientation, new_pane_id, split_id) {
+            return Err(io::Error::other("focused pane is not in the layout"));
+        }
+        let session = self.source.spawn(cols, rows)?;
+        let placeholder = Rect {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        };
+        self.layout = new_layout;
+        self.panes
+            .push(Pane::new(new_pane_id, session, placeholder));
+        self.set_focus(new_pane_id);
+        Ok(())
+    }
+
+    /// Closes the focused pane, keeping at least one pane. Returns false when only
+    /// one pane is left (the caller closes the tab instead).
+    fn remove_focused_pane(&mut self) -> bool {
+        if self.panes.len() <= 1 {
+            return false;
+        }
+        let pane_id = self.focused_pane;
+        if let Some(index) = self.panes.iter().position(|pane| pane.id == pane_id) {
+            let pane = self.panes.remove(index);
+            pane.session.kill();
+        }
+        self.layout.remove_pane(pane_id);
+        if let Some(next) = self.layout.any_pane() {
+            self.focused_pane = next;
+        } else if let Some(pane) = self.panes.first() {
+            self.focused_pane = pane.id;
+        }
+        self.mark_all_dirty();
+        true
+    }
+
+    fn focused_pane_mut(&mut self) -> Option<&mut Pane> {
+        let id = self.focused_pane;
+        self.panes.iter_mut().find(|pane| pane.id == id)
+    }
 }
 
 /// The label that follows the pointer while a tab is being dragged.
@@ -90,6 +279,29 @@ impl ImportDialog {
     }
 }
 
+/// A divider being dragged: the split node and the area its ratio is relative to.
+#[derive(Clone, Copy)]
+struct SplitDrag {
+    split_id: u64,
+    orientation: Orientation,
+    region: Rect,
+    gap: i32,
+}
+
+impl SplitDrag {
+    fn ratio_at(&self, point: Point) -> f32 {
+        let usable = match self.orientation {
+            Orientation::Horizontal => self.region.width - self.gap,
+            Orientation::Vertical => self.region.height - self.gap,
+        };
+        let offset = match self.orientation {
+            Orientation::Horizontal => point.x - self.region.x,
+            Orientation::Vertical => point.y - self.region.y,
+        };
+        (offset as f32 / usable.max(1) as f32).clamp(0.05, 0.95)
+    }
+}
+
 pub(crate) struct WindowState {
     /// The app-owned number used by the drag hit test (winit WindowId is opaque).
     pub(crate) num_id: u64,
@@ -102,19 +314,18 @@ pub(crate) struct WindowState {
     surface: softbuffer::Surface<Arc<Window>, Arc<Window>>,
     egui_ctx: egui::Context,
     render: EguiSoftwareRender,
-    canvas: Option<Canvas>,
     font: Arc<Vec<u8>>,
     cjk: Option<Arc<Vec<u8>>>,
-    screen: Vec<Vec<CellData>>,
-    previous_screen: Option<Vec<Vec<CellData>>>,
-    last_size: (usize, usize),
+    cell_w: usize,
+    cell_h: usize,
     import: Option<ImportDialog>,
     logs: Option<LogDialog>,
     new_tab: bool,
     /// The drop happened in another window, so egui never saw the button release.
     cancel_pointer: bool,
-    /// Output arrived since the last paint: the visible screen must be redrawn.
-    terminal_dirty: bool,
+    /// Last pointer position in client-area physical pixels.
+    cursor: Option<(f64, f64)>,
+    split_drag: Option<SplitDrag>,
 }
 
 impl WindowState {
@@ -149,6 +360,7 @@ impl WindowState {
             None,
             None,
         );
+        let (cell_w, cell_h) = Canvas::cell_size(&font, FONT_SIZE);
         let mut state = WindowState {
             num_id,
             window,
@@ -160,19 +372,18 @@ impl WindowState {
             surface,
             egui_ctx,
             render: EguiSoftwareRender::new(ColorFieldOrder::Bgra),
-            canvas: None,
             font,
             cjk,
-            screen: Vec::new(),
-            previous_screen: None,
-            last_size: (0, 0),
+            cell_w,
+            cell_h,
             import: None,
             logs: None,
             new_tab: false,
             cancel_pointer: false,
-            terminal_dirty: false,
+            cursor: None,
+            split_drag: None,
         };
-        state.ensure_canvas();
+        state.update_layout();
         Ok(state)
     }
 
@@ -183,7 +394,7 @@ impl WindowState {
         let scale = self.window.scale_factor() as f32;
         Some(WindowArea {
             id: self.num_id,
-            rect: crate::drag::Rect {
+            rect: Rect {
                 x: origin.x,
                 y: origin.y,
                 width: size.width as i32,
@@ -193,61 +404,142 @@ impl WindowState {
         })
     }
 
-    /// How many cells fit under the tab bar.
+    fn content_rect(&self) -> Rect {
+        let size = self.window.inner_size();
+        let scale = self.window.scale_factor() as f32;
+        let bar_px = (BAR_HEIGHT * scale).round() as i32;
+        Rect {
+            x: 0,
+            y: bar_px,
+            width: size.width as i32,
+            height: (size.height as i32 - bar_px).max(1),
+        }
+    }
+
+    fn splitter_px(&self) -> i32 {
+        ((3.0 * self.window.scale_factor() as f32).round() as i32).max(1)
+    }
+
+    /// How many cells a whole-window tab starts with (one pane).
     pub(crate) fn grid_size(&self) -> (usize, usize) {
-        let size = self.window.inner_size();
-        let ppp = self.window.scale_factor() as f32;
-        let width = size.width as usize;
-        let height = (size.height as f32 - BAR_HEIGHT * ppp).max(1.0) as usize;
-        let (cell_w, cell_h) = self.font_cell();
-        ((width / cell_w).max(8), (height / cell_h).max(2))
+        let rect = self.content_rect();
+        (
+            (rect.width as usize / self.cell_w.max(1)).max(8),
+            (rect.height as usize / self.cell_h.max(1)).max(2),
+        )
     }
 
-    fn font_cell(&self) -> (usize, usize) {
-        // Matches Canvas::new: the advance of M and the line height at FONT_SIZE.
-        let px = FONT_SIZE;
-        match self.canvas.as_ref() {
-            Some(canvas) => (canvas.cell_w, canvas.cell_h),
-            None => ((px * 0.6) as usize, (px * 1.2) as usize),
+    /// Lays out every tab at the current window size: updates pane rects, resizes
+    /// each session, and gives active panes a canvas. Background tabs still get their
+    /// sessions resized so a switch never shows a stale grid.
+    pub(crate) fn update_layout(&mut self) {
+        let content = self.content_rect();
+        let gap = self.splitter_px();
+        let font = self.font.clone();
+        let cjk = self.cjk.clone();
+        let cell_w = self.cell_w.max(1);
+        let cell_h = self.cell_h.max(1);
+        let active = self.active;
+        for (tab_index, tab) in self.tabs.iter_mut().enumerate() {
+            let info = layout::compute(&tab.layout, content, gap);
+            for geometry in info.panes {
+                let Some(pane) = tab.panes.iter_mut().find(|pane| pane.id == geometry.id) else {
+                    continue;
+                };
+                if pane.rect != geometry.rect {
+                    pane.rect = geometry.rect;
+                    pane.previous_screen = None;
+                    pane.dirty = true;
+                }
+                if tab_index == active {
+                    pane.ensure_canvas(
+                        &font,
+                        cjk.as_ref().map(|bytes| bytes.as_slice()),
+                        FONT_SIZE,
+                    );
+                } else {
+                    let cols = (geometry.rect.width.max(0) as usize / cell_w).max(1);
+                    let rows = (geometry.rect.height.max(0) as usize / cell_h).max(1);
+                    pane.session.resize(cols, rows);
+                }
+            }
         }
     }
 
-    pub(crate) fn ensure_canvas(&mut self) {
-        let size = self.window.inner_size();
-        let ppp = self.window.scale_factor() as f32;
-        let width = size.width as usize;
-        let height = (size.height as f32 - BAR_HEIGHT * ppp).max(1.0) as usize;
-        let needs_new = match &self.canvas {
-            Some(canvas) => canvas.width != width || canvas.height != height,
-            None => true,
-        };
-        if needs_new {
-            let canvas = Canvas::new(
-                width,
-                height,
-                &self.font,
-                self.cjk.as_ref().map(|bytes| bytes.as_slice()),
-                FONT_SIZE,
-            );
-            self.canvas = Some(canvas);
-            self.last_size = (width, height);
+    /// Drains every pane pty so a background log pane never blocks on a full pipe.
+    /// Returns true when a visible pane produced output and the window should repaint.
+    pub(crate) fn pump(&mut self) -> bool {
+        let mut active_got_output = false;
+        for (tab_index, tab) in self.tabs.iter_mut().enumerate() {
+            for pane in tab.panes.iter_mut() {
+                if pane.session.pump() {
+                    pane.dirty = true;
+                    if tab_index == self.active {
+                        active_got_output = true;
+                    }
+                }
+            }
         }
-        // Every tab follows the window size, not only the visible one: a tab moved
-        // to a differently sized window must redraw correctly when it is activated.
+        active_got_output
+    }
+
+    /// Creates a tab from a source and opens it as the active tab.
+    fn open_source(&mut self, source: TabSource) -> io::Result<()> {
         let (cols, rows) = self.grid_size();
-        for tab in self.tabs.iter_mut() {
-            tab.session.resize(cols, rows);
+        let mut tab = Tab::new(source, cols, rows)?;
+        tab.mark_all_dirty();
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+        self.update_layout();
+        self.refresh_title();
+        self.next_frame = Instant::now();
+        Ok(())
+    }
+
+    /// Opens a new tab: a configured connection, or a local shell when there is none.
+    fn open_tab(&mut self, which: Open) {
+        let source = match which {
+            Open::Local => TabSource::Local,
+            Open::Connection(index) => {
+                let connections = config::load_connections();
+                match connections.get(index) {
+                    Some(connection) => TabSource::Connection(connection.clone()),
+                    None => TabSource::Local,
+                }
+            }
+        };
+        if let Err(error) = self.open_source(source) {
+            eprintln!("kubeterm: could not open a session: {error}");
         }
     }
 
-    fn push_session(&mut self, session: Session) {
-        let id = NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed);
-        self.tabs.push(Tab { id, session });
-        self.active = self.tabs.len() - 1;
+    /// What a brand-new window starts with: the first configured connection, or a
+    /// local shell.
+    pub(crate) fn open_first_tab(&mut self) {
+        if let Some(first) = config::load_connections().into_iter().next() {
+            let (cols, rows) = self.grid_size();
+            match Tab::new(TabSource::Connection(first.clone()), cols, rows) {
+                Ok(mut tab) => {
+                    tab.mark_all_dirty();
+                    self.tabs.push(tab);
+                    self.active = 0;
+                }
+                Err(error) => {
+                    eprintln!("kubeterm: could not open {}: {error}", first.file.name);
+                }
+            }
+        }
+        if self.tabs.is_empty() {
+            self.open_tab(Open::Local);
+        }
+        self.update_layout();
+        self.redraw_active();
+        self.refresh_title();
     }
 
-    /// Adds a tab that already exists (a dragged tab, or a fresh session).
-    pub(crate) fn add_tab(&mut self, tab: Tab) {
+    /// Adds an already-existing tab (a dragged tab from another window).
+    pub(crate) fn add_tab(&mut self, mut tab: Tab) {
+        tab.mark_all_dirty();
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
     }
@@ -260,80 +552,177 @@ impl WindowState {
         Some(tab)
     }
 
-    /// Opens the first tab: the first configured connection, or a local shell when
-    /// there is none yet.
-    fn open_tab(&mut self, which: Open) {
+    pub(crate) fn kill_all(&self) {
+        for tab in &self.tabs {
+            tab.kill_all();
+        }
+    }
+
+    pub(crate) fn redraw_active(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.mark_all_dirty();
+        }
+        self.next_frame = Instant::now();
+    }
+
+    fn split_active(&mut self, orientation: Orientation) {
         let (cols, rows) = self.grid_size();
-        let result = match which {
-            Open::Local => Session::local(cols, rows),
-            Open::Connection(index) => {
-                let connections = config::load_connections();
-                match connections.get(index) {
-                    Some(connection) => Session::connection(connection, cols, rows),
-                    None => Session::local(cols, rows),
-                }
-            }
+        let result = match self.tabs.get_mut(self.active) {
+            Some(tab) => tab.add_pane(orientation, cols, rows),
+            None => return,
         };
         match result {
-            Ok(session) => self.push_session(session),
-            Err(error) => eprintln!("kubeterm: could not open a session: {error}"),
+            Ok(()) => {
+                self.update_layout();
+                self.next_frame = Instant::now();
+            }
+            Err(error) => eprintln!("kubeterm: could not split pane: {error}"),
         }
-        self.refresh_title();
     }
 
-    /// What a brand-new window starts with.
-    pub(crate) fn open_first_tab(&mut self) {
-        let (cols, rows) = self.grid_size();
-        if let Some(first) = config::load_connections().first() {
-            match Session::connection(first, cols, rows) {
-                Ok(session) => self.push_session(session),
-                Err(error) => eprintln!("kubeterm: could not open {}: {error}", first.file.name),
+    fn close_focused_pane(&mut self) {
+        let close_tab = match self.tabs.get_mut(self.active) {
+            Some(tab) => {
+                if tab.panes.len() <= 1 {
+                    true
+                } else {
+                    tab.remove_focused_pane();
+                    false
+                }
             }
+            None => return,
+        };
+        if close_tab {
+            self.close_active();
+            return;
         }
-        if self.tabs.is_empty() {
-            self.open_tab(Open::Local);
-        }
-        self.ensure_canvas();
-        self.redraw_active();
-        self.refresh_title();
+        self.update_layout();
+        self.next_frame = Instant::now();
     }
 
-    /// Drains every session's pty: a log pane in the background must keep reading or
-    /// its child blocks on a full pipe. Returns true when the active tab got output
-    /// (the caller then wants a repaint).
-    pub(crate) fn pump(&mut self) -> bool {
-        let mut active_got_output = false;
-        for (index, tab) in self.tabs.iter_mut().enumerate() {
-            let got = tab.session.pump();
-            if got && index == self.active {
-                active_got_output = true;
+    fn focus_direction(&mut self, direction: Direction) {
+        let content = self.content_rect();
+        let gap = self.splitter_px();
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        let info = layout::compute(&tab.layout, content, gap);
+        if let Some(next) = layout::neighbor(&info, tab.focused_pane, direction) {
+            tab.set_focus(next);
+        }
+        self.next_frame = Instant::now();
+    }
+
+    /// Called on every pointer move (local physical pixels). Updates a splitter drag
+    /// when one is active.
+    pub(crate) fn cursor_moved(&mut self, position: (f64, f64)) {
+        self.cursor = Some(position);
+        if self.split_drag.is_some() {
+            let point = Point {
+                x: position.0.round() as i32,
+                y: position.1.round() as i32,
+            };
+            self.apply_split_pointer(point);
+        }
+    }
+
+    /// Left button in the terminal area: focus the pane under the pointer, or start
+    /// dragging a divider when the pointer is on one.
+    pub(crate) fn mouse_pressed(&mut self) {
+        let Some(cursor) = self.cursor else {
+            return;
+        };
+        let point = Point {
+            x: cursor.0.round() as i32,
+            y: cursor.1.round() as i32,
+        };
+        let content = self.content_rect();
+        if !content.contains(point) {
+            return;
+        }
+        let gap = self.splitter_px();
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let info = layout::compute(&tab.layout, content, gap);
+        if let Some(divider) = info.divider_at(point) {
+            self.split_drag = Some(SplitDrag {
+                split_id: divider.split_id,
+                orientation: divider.orientation,
+                region: divider.region,
+                gap: divider.gap,
+            });
+            return;
+        }
+        if let Some(pane_id) = info.pane_at(point) {
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                tab.set_focus(pane_id);
             }
+            self.next_frame = Instant::now();
         }
-        if active_got_output {
-            self.terminal_dirty = true;
+    }
+
+    pub(crate) fn mouse_released(&mut self) {
+        self.split_drag = None;
+    }
+
+    fn apply_split_pointer(&mut self, point: Point) -> bool {
+        let Some(drag) = self.split_drag else {
+            return false;
+        };
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return false;
+        };
+        let ratio = drag.ratio_at(point);
+        let changed = tab.layout.set_ratio(drag.split_id, ratio);
+        if changed {
+            tab.mark_all_dirty();
+            self.next_frame = Instant::now();
         }
-        active_got_output
+        changed
+    }
+
+    pub(crate) fn split_dragging(&self) -> bool {
+        self.split_drag.is_some()
+    }
+
+    /// Global-pointer feedback for a divider drag (used while the pointer is outside
+    /// any window event delivery). `screen` is in physical screen pixels.
+    pub(crate) fn drag_split_to(&mut self, screen: Point) -> bool {
+        let Ok(origin) = self.window.inner_position() else {
+            return false;
+        };
+        let point = Point {
+            x: screen.x - origin.x,
+            y: screen.y - origin.y,
+        };
+        self.apply_split_pointer(point)
+    }
+
+    pub(crate) fn end_split_drag(&mut self) {
+        self.split_drag = None;
+    }
+
+    /// Mouse wheel over the terminal scrolls the focused pane.
+    pub(crate) fn scroll_focused(&mut self, lines: isize) {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        if let Some(pane) = tab.focused_pane_mut() {
+            pane.session.scroll(lines);
+            pane.dirty = true;
+            self.next_frame = Instant::now();
+        }
     }
 
     /// Paints one frame, handles the UI inside it, and reports actions that reach
     /// across windows (starting a tab drag).
     pub(crate) fn paint(&mut self, ghost: Option<Ghost>) -> Option<WindowAction> {
-        self.ensure_canvas();
+        self.update_layout();
         self.pump();
-        let dirty = self.terminal_dirty;
-        self.terminal_dirty = false;
-        if dirty {
-            if let Some(tab) = self.tabs.get(self.active) {
-                tab.session.snapshot(&mut self.screen);
-                let cursor = tab.session.terminal.cursor();
-                if let Some(canvas) = self.canvas.as_mut() {
-                    canvas.draw_screen(&self.screen, self.previous_screen.as_deref());
-                    canvas.draw_cursor(cursor.0, cursor.1, false);
-                }
-                self.previous_screen = Some(self.screen.clone());
-            }
-        }
 
+        let content = self.content_rect();
+        let gap = self.splitter_px();
         let size = self.window.inner_size();
         let width =
             std::num::NonZeroU32::new(size.width).unwrap_or(std::num::NonZeroU32::new(1).unwrap());
@@ -352,16 +741,17 @@ impl WindowState {
         if self.cancel_pointer {
             self.cancel_pointer = false;
             // The drag ended over another window (or outside every window), so this
-            // window never received the release. Clear egui's pointer state.
+            // window never received the release. Clear egui pointer state.
             raw_input.events.push(egui::Event::PointerGone);
         }
         let titles: Vec<(u64, String)> = self
             .tabs
             .iter()
-            .map(|tab| (tab.id, tab.session.identity.name.clone()))
+            .map(|tab| (tab.id, tab.identity.name.clone()))
             .collect();
         let active = self.active;
         let mut switched: Option<usize> = None;
+        let mut urgent = false;
         let mut drag_start: Option<(u64, String, (f32, f32))> = None;
         let mut close_tab: Option<usize> = None;
         let mut open_import = false;
@@ -505,24 +895,43 @@ impl WindowState {
 
         let bytes: &mut [[u8; 4]] = bytemuck::cast_slice_mut(&mut buffer);
 
-        // Terminal canvas first (under the bar), then egui on top of it: the tab bar
-        // and every dialog are egui primitives, and a dialog must not be covered by
-        // the terminal pixels.
         let ppp = self.window.scale_factor() as f32;
         let bar_px = (BAR_HEIGHT * ppp).round() as usize;
-        // softbuffer hands back the previous frame's pixels and the egui software
+        // softbuffer hands back the previous frame pixels and the egui software
         // renderer only blends non-transparent shapes, so nothing else clears the tab
         // bar. Without this, removed tabs and the drag ghost stay painted there.
         let clear = bar_px.min(h) * w;
         bytes[..clear].fill([12, 12, 14, 255]);
-        if let Some(canvas) = self.canvas.as_ref() {
-            let canvas_w = canvas.width.min(w);
-            let rows = canvas.height.min(h.saturating_sub(bar_px));
-            for y in 0..rows {
-                let dst_start = (y + bar_px) * w;
-                let src_start = y * canvas.width;
-                let dst = &mut bytes[dst_start..dst_start + canvas_w];
-                dst.copy_from_slice(&canvas.pixels()[src_start..src_start + canvas_w]);
+
+        // Terminal panes first, then dividers and the focus outline, then egui on top.
+        let mut divider_rects: Vec<Rect> = Vec::new();
+        let mut focused_rect: Option<Rect> = None;
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            let info = layout::compute(&tab.layout, content, gap);
+            for pane in tab.panes.iter_mut() {
+                if pane.dirty {
+                    pane.redraw(pane.id == tab.focused_pane);
+                }
+                if let Some(canvas) = pane.canvas.as_ref() {
+                    blit_pane(bytes, w, h, pane.rect, canvas);
+                }
+            }
+            for divider in &info.dividers {
+                divider_rects.push(divider.rect);
+            }
+            focused_rect = info.pane(tab.focused_pane);
+        }
+        for rect in divider_rects {
+            fill_rect(bytes, w, h, rect, [40, 44, 52, 255]);
+        }
+        if let Some(rect) = focused_rect {
+            if self
+                .tabs
+                .get(self.active)
+                .map(|tab| tab.panes.len() > 1)
+                .unwrap_or(false)
+            {
+                draw_border(bytes, w, h, rect, 2, [64, 118, 190, 255]);
             }
         }
         let mut buffer_ref = BufferMutRef::new(bytes, w, h);
@@ -536,18 +945,12 @@ impl WindowState {
 
         if let Some(index) = switched {
             self.active = index;
-            self.screen.clear();
-            if let Some(tab) = self.tabs.get(self.active) {
-                tab.session.snapshot(&mut self.screen);
-                let cursor = tab.session.terminal.cursor();
-                if let Some(canvas) = self.canvas.as_mut() {
-                    canvas.draw_screen(&self.screen, self.previous_screen.as_deref());
-                    canvas.draw_cursor(cursor.0, cursor.1, false);
-                }
-                self.previous_screen = Some(self.screen.clone());
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                tab.mark_all_dirty();
             }
-            self.terminal_dirty = false;
+            self.update_layout();
             self.refresh_title();
+            urgent = true;
         }
         if open_import {
             self.import = Some(ImportDialog::new());
@@ -564,6 +967,7 @@ impl WindowState {
         }
         if let Some(choice) = new_tab_choice {
             self.new_tab = false;
+            urgent = true;
             match choice {
                 Some(index) => self.open_tab(Open::Connection(index)),
                 None => self.open_tab(Open::Local),
@@ -585,12 +989,15 @@ impl WindowState {
                 self.next_frame = Instant::now();
                 return None;
             };
-            let (cols, rows) = self.grid_size();
-            match Session::logs(connection, namespace.trim(), pod.trim(), cols, rows) {
-                Ok(session) => {
-                    self.push_session(session);
+            let source = TabSource::Logs {
+                connection: connection.clone(),
+                namespace: namespace.trim().to_string(),
+                pod: pod.trim().to_string(),
+            };
+            match self.open_source(source) {
+                Ok(()) => {
                     self.logs = None;
-                    self.redraw_active();
+                    urgent = true;
                 }
                 Err(error) => {
                     self.logs = Some(LogDialog {
@@ -615,12 +1022,11 @@ impl WindowState {
                 None,
             ) {
                 Ok(connection) => {
-                    let (cols, rows) = self.grid_size();
-                    match Session::connection(&connection, cols, rows) {
-                        Ok(session) => {
-                            self.push_session(session);
+                    let source = TabSource::Connection(connection);
+                    match self.open_source(source) {
+                        Ok(()) => {
                             self.import = None;
-                            self.redraw_active();
+                            urgent = true;
                         }
                         Err(error) => {
                             self.import = Some(ImportDialog {
@@ -640,7 +1046,7 @@ impl WindowState {
         }
         if let Some(index) = close_tab {
             if index < self.tabs.len() {
-                self.tabs[index].session.kill();
+                self.tabs[index].kill_all();
                 self.tabs.remove(index);
                 if self.active >= self.tabs.len() {
                     self.active = self.tabs.len().saturating_sub(1);
@@ -648,20 +1054,23 @@ impl WindowState {
                 if self.tabs.is_empty() {
                     self.open_tab(Open::Local);
                 }
+                self.update_layout();
                 self.refresh_title();
+                urgent = true;
             }
         }
 
         // Terminal output wakes the window through `pump` in the event loop, so this
-        // frame only needs to honour egui's own animation/repaint request. Without
-        // this cap an idle window would repaint at 60 fps just because a shell is
-        // alive, and every extra window would add that cost over RDP.
+        // frame only needs to honour egui own animation/repaint request.
         let egui_delay = full_output
             .viewport_output
             .get(&egui::ViewportId::ROOT)
             .map(|output| output.repaint_delay)
             .unwrap_or(Duration::from_secs(1));
         self.next_frame = Instant::now() + egui_delay.min(Duration::from_millis(200));
+        if urgent {
+            self.next_frame = Instant::now();
+        }
 
         if let Some((tab_id, title, local)) = drag_start {
             self.next_frame = Instant::now();
@@ -679,8 +1088,8 @@ impl WindowState {
     pub(crate) fn refresh_title(&self) {
         match self.tabs.get(self.active) {
             Some(tab) => {
-                let mut title = tab.session.identity.name.clone();
-                if let Some(namespace) = &tab.session.identity.namespace {
+                let mut title = tab.identity.name.clone();
+                if let Some(namespace) = &tab.identity.namespace {
                     title.push_str(&format!(" · {namespace}"));
                 }
                 title.push_str(" — kubeterm");
@@ -692,7 +1101,7 @@ impl WindowState {
 
     fn close_active(&mut self) {
         if let Some(tab) = self.tabs.get(self.active) {
-            tab.session.kill();
+            tab.kill_all();
         }
         if self.tabs.is_empty() {
             return;
@@ -702,22 +1111,9 @@ impl WindowState {
         if self.tabs.is_empty() {
             self.open_tab(Open::Local);
         }
+        self.update_layout();
         self.redraw_active();
         self.refresh_title();
-    }
-
-    pub(crate) fn redraw_active(&mut self) {
-        self.screen.clear();
-        if let Some(tab) = self.tabs.get(self.active) {
-            tab.session.snapshot(&mut self.screen);
-            let cursor = tab.session.terminal.cursor();
-            if let Some(canvas) = self.canvas.as_mut() {
-                canvas.draw_screen(&self.screen, None);
-                canvas.draw_cursor(cursor.0, cursor.1, false);
-            }
-        }
-        self.terminal_dirty = false;
-        self.next_frame = Instant::now();
     }
 
     /// Tells the next frame that egui missed the mouse release while a drag ended
@@ -744,6 +1140,37 @@ impl WindowState {
                     self.close_active();
                     return;
                 }
+                if text.eq_ignore_ascii_case("d") {
+                    self.split_active(Orientation::Horizontal);
+                    return;
+                }
+                if text.eq_ignore_ascii_case("e") {
+                    self.split_active(Orientation::Vertical);
+                    return;
+                }
+                if text.eq_ignore_ascii_case("q") {
+                    self.close_focused_pane();
+                    return;
+                }
+            }
+            match event.logical_key {
+                Key::Named(NamedKey::ArrowLeft) => {
+                    self.focus_direction(Direction::Left);
+                    return;
+                }
+                Key::Named(NamedKey::ArrowRight) => {
+                    self.focus_direction(Direction::Right);
+                    return;
+                }
+                Key::Named(NamedKey::ArrowUp) => {
+                    self.focus_direction(Direction::Up);
+                    return;
+                }
+                Key::Named(NamedKey::ArrowDown) => {
+                    self.focus_direction(Direction::Down);
+                    return;
+                }
+                _ => {}
             }
         }
         if ctrl && matches!(event.logical_key, Key::Named(NamedKey::Tab)) {
@@ -754,9 +1181,6 @@ impl WindowState {
             }
             return;
         }
-        let Some(tab) = self.tabs.get(self.active) else {
-            return;
-        };
         let bytes: Option<Vec<u8>> = match &event.logical_key {
             Key::Named(NamedKey::Enter) => Some(b"\r".to_vec()),
             Key::Named(NamedKey::Backspace) => Some(vec![0x7f]),
@@ -785,10 +1209,117 @@ impl WindowState {
             _ => None,
         };
         if let Some(bytes) = bytes {
-            tab.session.write(&bytes);
-            self.next_frame = Instant::now();
+            let wrote = match self.tabs.get_mut(self.active) {
+                Some(tab) => match tab.focused_pane_mut() {
+                    Some(pane) => {
+                        pane.session.write(&bytes);
+                        true
+                    }
+                    None => false,
+                },
+                None => false,
+            };
+            if wrote {
+                self.next_frame = Instant::now();
+            }
         }
     }
+}
+
+/// Blits a pane canvas into the window buffer at the pane rectangle.
+fn blit_pane(dst: &mut [[u8; 4]], dst_w: usize, dst_h: usize, rect: Rect, canvas: &Canvas) {
+    if rect.width <= 0 || rect.height <= 0 {
+        return;
+    }
+    let x0 = rect.x.max(0) as usize;
+    let y0 = rect.y.max(0) as usize;
+    if x0 >= dst_w || y0 >= dst_h {
+        return;
+    }
+    let width = (rect.width as usize).min(canvas.width).min(dst_w - x0);
+    let height = (rect.height as usize).min(canvas.height).min(dst_h - y0);
+    for y in 0..height {
+        let src_start = y * canvas.width;
+        let dst_start = (y0 + y) * dst_w + x0;
+        dst[dst_start..dst_start + width]
+            .copy_from_slice(&canvas.pixels()[src_start..src_start + width]);
+    }
+}
+
+fn fill_rect(dst: &mut [[u8; 4]], dst_w: usize, dst_h: usize, rect: Rect, color: [u8; 4]) {
+    if rect.width <= 0 || rect.height <= 0 {
+        return;
+    }
+    let x0 = rect.x.max(0) as usize;
+    let y0 = rect.y.max(0) as usize;
+    if x0 >= dst_w || y0 >= dst_h {
+        return;
+    }
+    let width = (rect.width as usize).min(dst_w - x0);
+    let height = (rect.height as usize).min(dst_h - y0);
+    for y in 0..height {
+        let start = (y0 + y) * dst_w + x0;
+        dst[start..start + width].fill(color);
+    }
+}
+
+fn draw_border(
+    dst: &mut [[u8; 4]],
+    dst_w: usize,
+    dst_h: usize,
+    rect: Rect,
+    thickness: i32,
+    color: [u8; 4],
+) {
+    let t = thickness.max(1);
+    fill_rect(
+        dst,
+        dst_w,
+        dst_h,
+        Rect {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: t,
+        },
+        color,
+    );
+    fill_rect(
+        dst,
+        dst_w,
+        dst_h,
+        Rect {
+            x: rect.x,
+            y: rect.y + rect.height - t,
+            width: rect.width,
+            height: t,
+        },
+        color,
+    );
+    fill_rect(
+        dst,
+        dst_w,
+        dst_h,
+        Rect {
+            x: rect.x,
+            y: rect.y,
+            width: t,
+            height: rect.height,
+        },
+        color,
+    );
+    fill_rect(
+        dst,
+        dst_w,
+        dst_h,
+        Rect {
+            x: rect.x + rect.width - t,
+            y: rect.y,
+            width: t,
+            height: rect.height,
+        },
+        color,
+    );
 }
 
 /// Where the active index lands after removing `removed` when `remaining` tabs

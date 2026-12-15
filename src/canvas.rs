@@ -32,6 +32,24 @@ pub struct Canvas {
 }
 
 impl Canvas {
+    /// The cell size `new` will use for a pane: the advance of M and the line height.
+    pub fn cell_size(font: &[u8], px: f32) -> (usize, usize) {
+        let font = Font::from_bytes(font, FontSettings::default()).expect("embedded font");
+        let advance = font.metrics('M', px).advance_width.max(1.0);
+        let line = font
+            .horizontal_line_metrics(px)
+            .unwrap_or(fontdue::LineMetrics {
+                ascent: px,
+                descent: -px * 0.2,
+                line_gap: 0.0,
+                new_line_size: px * 1.2,
+            });
+        (
+            advance.round() as usize,
+            (line.ascent - line.descent + line.line_gap).ceil() as usize,
+        )
+    }
+
     pub fn new(width: usize, height: usize, font: &[u8], cjk: Option<&[u8]>, px: f32) -> Canvas {
         let font = Font::from_bytes(font, FontSettings::default()).expect("embedded font");
         let cjk = cjk.and_then(|bytes| {
@@ -73,6 +91,20 @@ impl Canvas {
 
     pub fn pixels(&self) -> &[[u8; 4]] {
         &self.pixels
+    }
+
+    /// Resizes a pane canvas when the splitter moves or the window resizes, keeping
+    /// the parsed font and glyph cache. Old pixels are cleared: the caller redraws.
+    pub fn resize(&mut self, width: usize, height: usize) {
+        if self.width == width && self.height == height {
+            return;
+        }
+        self.width = width.max(1);
+        self.height = height.max(1);
+        self.rows = (self.height / self.cell_h).max(1);
+        self.cols = (self.width / self.cell_w).max(1);
+        self.pixels.clear();
+        self.pixels.resize(self.width * self.height, BG);
     }
 
     /// Paints a block cursor: a filled rectangle under the cell, or its inverted
