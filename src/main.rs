@@ -322,16 +322,10 @@ impl Running {
             .tessellate(full_output.shapes, full_output.pixels_per_point);
 
         let bytes: &mut [[u8; 4]] = bytemuck::cast_slice_mut(&mut buffer);
-        let mut buffer_ref = BufferMutRef::new(bytes, w, h);
-        self.render.render(
-            &mut buffer_ref,
-            &paint_jobs,
-            &full_output.textures_delta,
-            full_output.pixels_per_point,
-        );
 
-        // The terminal canvas sits under the bar: copy its rows into the window below
-        // the bar height.
+        // Terminal canvas first (under the bar), then egui on top of it: the tab bar
+        // and every dialog are egui primitives, and a dialog must not be covered by
+        // the terminal's own pixels.
         let ppp = self.window.scale_factor() as f32;
         let bar_px = (BAR_HEIGHT * ppp).round() as usize;
         if let Some(canvas) = self.canvas.as_ref() {
@@ -344,6 +338,13 @@ impl Running {
                 dst.copy_from_slice(&canvas.pixels()[src_start..src_start + canvas_w]);
             }
         }
+        let mut buffer_ref = BufferMutRef::new(bytes, w, h);
+        self.render.render(
+            &mut buffer_ref,
+            &paint_jobs,
+            &full_output.textures_delta,
+            full_output.pixels_per_point,
+        );
         let _ = buffer.present();
 
         if let Some(index) = switched {
