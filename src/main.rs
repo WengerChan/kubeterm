@@ -423,6 +423,7 @@ impl ApplicationHandler<InstanceMessage> for App {
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        window::trace("resumed enter");
         if !self.windows.is_empty() {
             return;
         }
@@ -435,10 +436,12 @@ impl ApplicationHandler<InstanceMessage> for App {
             .expect("embedded font");
         self.font = Some(Arc::new(parsed));
         self.cjk = config::cjk_font().map(Arc::new);
+        window::trace("font parsed");
         // Restore the last tab/pane structure (design D13). Sessions are fresh; the
         // saved layout only knows connections, splits and ratios.
         let saved = config::load_layout();
         let connections = config::load_connections();
+        window::trace("layout loaded");
         let mut restored_any = false;
         for (index, saved_window) in saved.windows.iter().enumerate() {
             let position = if index == 0 {
@@ -466,6 +469,7 @@ impl ApplicationHandler<InstanceMessage> for App {
                             win.open_first_tab();
                         }
                         win.window.request_redraw();
+                        window::trace("window restored");
                     }
                 }
                 Err(error) => eprintln!("kubeterm: {error}"),
@@ -677,6 +681,7 @@ impl ApplicationHandler<InstanceMessage> for App {
         let mut wake = now + Duration::from_millis(16);
         for win in self.windows.values_mut() {
             if win.pump() {
+                window::trace("about_to_wait pump true request_redraw");
                 win.window.request_redraw();
                 win.next_frame = Instant::now();
             }

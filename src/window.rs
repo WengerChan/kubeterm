@@ -25,6 +25,22 @@ use crate::logs;
 use crate::session::{Identity, Session};
 use crate::term::CellData;
 
+pub(crate) fn trace(message: &str) {
+    use std::io::Write as _;
+    let path = config::data_dir().join("trace.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let _ = writeln!(file, "{ms} {message}");
+    }
+}
+
 /// Height of the tab bar in logical pixels.
 pub(crate) const BAR_HEIGHT: f32 = 30.0;
 const FONT_SIZE: f32 = 14.0;
@@ -265,6 +281,12 @@ impl Pane {
                 canvas.draw_cursor(cursor.0, cursor.1, false);
             }
         }
+        let line0: String = self
+            .screen
+            .first()
+            .map(|row| row.iter().take(24).map(|c| c.ch).collect())
+            .unwrap_or_default();
+        trace(&format!("pane redraw focused={focused} line0={line0:?}"));
         self.previous_screen = Some(self.screen.clone());
         self.dirty = false;
     }
@@ -591,6 +613,7 @@ impl WindowState {
         font: Arc<Font>,
         cjk: Option<Arc<Vec<u8>>>,
     ) -> Result<WindowState, String> {
+        trace("WindowState::new start");
         let window = Arc::new(window);
         let context = softbuffer::Context::new(window.clone())
             .map_err(|error| format!("softbuffer: {error}"))?;
@@ -608,6 +631,7 @@ impl WindowState {
             }
         }
         egui_ctx.set_fonts(fonts);
+        trace("WindowState egui fonts set");
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
             egui::ViewportId::ROOT,
@@ -641,7 +665,9 @@ impl WindowState {
             drag: None,
             last_click: None,
         };
+        trace("WindowState before update_layout");
         state.update_layout();
+        trace("WindowState::new done");
         Ok(state)
     }
 
@@ -778,6 +804,9 @@ impl WindowState {
                 }
             }
         }
+        if active_got_output {
+            trace("pump active got output");
+        }
         if let Some(dialog) = self.settings.as_mut() {
             if let Some(rx) = dialog.rx.take() {
                 match rx.try_recv() {
@@ -847,6 +876,7 @@ impl WindowState {
         self.update_layout();
         self.refresh_title();
         self.next_frame = Instant::now();
+        trace("open_source done");
         Ok(())
     }
 
@@ -1828,6 +1858,11 @@ impl WindowState {
         let mut scrollbar_rects: Vec<(Rect, Rect)> = Vec::new();
         let mut focused_rect: Option<Rect> = None;
         if let Some(tab) = self.tabs.get_mut(self.active) {
+            trace(&format!(
+                "paint active={} dirty={:?}",
+                self.active,
+                tab.panes.iter().map(|p| p.dirty).collect::<Vec<_>>()
+            ));
             let info = layout::compute(&tab.layout, content, gap);
             for pane in tab.panes.iter_mut() {
                 if status_px > 0 {
