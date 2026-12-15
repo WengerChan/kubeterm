@@ -423,7 +423,6 @@ impl ApplicationHandler<InstanceMessage> for App {
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        window::trace("resumed enter");
         if !self.windows.is_empty() {
             return;
         }
@@ -436,12 +435,10 @@ impl ApplicationHandler<InstanceMessage> for App {
             .expect("embedded font");
         self.font = Some(Arc::new(parsed));
         self.cjk = config::cjk_font().map(Arc::new);
-        window::trace("font parsed");
         // Restore the last tab/pane structure (design D13). Sessions are fresh; the
         // saved layout only knows connections, splits and ratios.
         let saved = config::load_layout();
         let connections = config::load_connections();
-        window::trace("layout loaded");
         let mut restored_any = false;
         for (index, saved_window) in saved.windows.iter().enumerate() {
             let position = if index == 0 {
@@ -469,7 +466,6 @@ impl ApplicationHandler<InstanceMessage> for App {
                             win.open_first_tab();
                         }
                         win.window.request_redraw();
-                        window::trace("window restored");
                     }
                 }
                 Err(error) => eprintln!("kubeterm: {error}"),
@@ -681,7 +677,6 @@ impl ApplicationHandler<InstanceMessage> for App {
         let mut wake = now + Duration::from_millis(16);
         for win in self.windows.values_mut() {
             if win.pump() {
-                window::trace("about_to_wait pump true request_redraw");
                 win.window.request_redraw();
                 win.next_frame = Instant::now();
             }
@@ -749,7 +744,6 @@ fn main() {
     if std::env::args().any(|arg| arg == "--smoke") {
         std::process::exit(smoke());
     }
-    window::trace("main enter");
     // Windows rounds a 16 ms wait to its 15.6 ms tick without this; spike P3 needed
     // timeBeginPeriod(1) to keep a 60 fps cadence.
     #[cfg(windows)]
@@ -760,7 +754,6 @@ fn main() {
         }
         unsafe { timeBeginPeriod(1) };
     }
-    window::trace("timeBeginPeriod done");
     let args: Vec<String> = std::env::args().skip(1).collect();
     let open_slug = args
         .iter()
@@ -774,7 +767,6 @@ fn main() {
     if single::forward(&intent) {
         return;
     }
-    window::trace("single forward done");
     let event_loop = match EventLoop::<InstanceMessage>::with_user_event().build() {
         Ok(event_loop) => event_loop,
         Err(error) => {
@@ -782,7 +774,6 @@ fn main() {
             std::process::exit(1);
         }
     };
-    window::trace("event loop built");
     let proxy = event_loop.create_proxy();
     single::start_server(move |message| {
         if let Some(slug) = message.strip_prefix("open:") {
@@ -791,9 +782,7 @@ fn main() {
             let _ = proxy.send_event(InstanceMessage::Activate);
         }
     });
-    window::trace("server started");
     let mut app = App::new();
-    window::trace("app created; run_app");
     if let Err(error) = event_loop.run_app(&mut app) {
         eprintln!("kubeterm: {error}");
         std::process::exit(1);
