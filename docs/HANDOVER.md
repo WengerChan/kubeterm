@@ -26,7 +26,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 | 单实例（D7） | ✅ 已实现（`e7eb095`，已实测）：每用户命名管道 `\\.\pipe\kubeterm-<user>`；首次启动创建监听线程并通过 EventLoopProxy 投递消息，再次启动写 `activate` 或 `--open <slug>` 后退出；已有实例聚焦最后一个窗口或打开对应连接 |
 | kubectl 版本管理（D10） | ✅ 已实现（`e7eb095`，已实测）：设置对话框列出已安装版本、设为默认、在后台线程按 `kubectl_mirror` 下载指定版本（PowerShell + TLS 1.2 到 `bin/kubectl/<version>/kubectl.exe`），并可在 UI 编辑 `config.toml` 的 `font` 与 `kubectl_mirror`；导入 kubeconfig 对话框可选 kubectl 版本与标签颜色（写入 connection.toml） |
 | 终端按键编码 | ✅ 已实现并补单测：F1–F12、Insert/Delete、Shift+Tab、带 Shift/Ctrl/Alt 修饰的方向键/Home/End/PageUp/PageDown、Alt+字符前缀、Ctrl+Space/Ctrl+Backspace；Shift+PageUp/PageDown 走回滚；滚轮按指针所在 pane 滚动 |
-| 单元测试 | 57 个（config（含 layout 序列化、kubectl URL、有效 context/namespace）、logs（含 pod JSON）、term（含选择/回滚/选词选行）、canvas（含 2:1 CJK 字体）、拖拽命中、分屏布局/滚动条几何、按键编码、状态栏文本、保存分屏树），`cargo test` 不需要 Windows |
+| 单元测试 | 64 个（config（含 layout 序列化、kubectl URL、有效 context/namespace）、logs（含 pod JSON）、term（含选择/回滚/选词选行）、canvas（含 2:1 CJK 字体）、拖拽命中、分屏布局/滚动条几何、按键编码、状态栏文本、保存分屏树），`cargo test` 不需要 Windows |
 | CI | `probe` / `checks` / `product` 三个 job，全绿；`product-bin` 分支发布 `kubeterm.exe` 和 `kubeterm.zip` |
 
 ## 在 Server 2016 上验证过的（2026-12-15）
@@ -34,6 +34,10 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 - `kubeterm.exe --smoke`（WinRM session 0）：winpty + busybox + 终端模型，`uname -a` 输出正确。
 - GUI（RDP session 2）：窗口居中、tab 栏、终端画布、键盘输入（含空格）、中文字体、`+`/`导入`/`日志` 对话框。
 - 集群 tab：`demo · kube-system — kubeterm`；`echo $KUBECONFIG` 指向 `.session-<pid>.yaml`，`cat` 出来 `current-context`、`namespace` 已改，相对证书路径保留。
+- 配色系统参考 motty（构建 `55376ce`，RDP 自动化）：
+  - `src/schemes.rs`：移植 motty 的 11 个内置 scheme（同一份颜色/名字），`~/.kubeterm/schemes/*.xresources` 可加自定义；`src/theme.rs::Theme::from_scheme` 按 motty `paletteFromScheme` 的混色规则从背景派生 chrome（shell/surface/tab/tabHover/tabActive/line），`canvas.rs` 的 BG/FG/ANSI 来自 scheme 的 `TermPalette`。
+  - 设置 → 配色 下拉 11 项（截图 `2026-12-15-theme-picker.png`/`-theme-picker-list.png`），选 Nord → 保存 → `config.toml` 写入 `theme = "nord"` → 重启后 Nord 生效（`-theme-nord.png`）。另外直接改 config.toml 验证了 Dracula（`-theme-dracula.png`）、GitHub Light 浅色（`-theme-github-light.png`，egui 切 light 视觉）；默认 Tokyo Night（`-theme-tokyo-night.png`）。
+  - 配色改动在**重启后**生效（设置里写明了）；tab 条改为 motty 式药丸（tab/tabHover/tabActive）。
 - 主题重做 + kubectl 直接可用（构建 `851c022`，RDP 自动化）：
   - `kubectl version --client` 在集群 tab 里直接可用（之前报 not found：PATH 只有 `bin/tools`，从未包含 `bin/kubectl/<version>`）。现在 `session_env` 把该连接选中的 kubectl 目录放在 PATH 最前（D22），返回 `Client Version: v1.31.6` / `Kustomize Version: v5.4.2`（该 tab 的 kubectl；不是 PATH 里的其他版本）。
   - UI 重做（D23）：`src/theme.rs` 深色调色板 + egui 样式；自绘 tab 条（圆角、连接色圆点、活动 tab 融入终端背景、accent line、hover 才出现关闭钮、`+` 胶囊、右侧低调的 导入/日志/设置）；终端 ANSI 调色板刷新；对话框居中、设置对话框重排文案；pane 状态栏/分隔线/滚动条/焦点边框统一主题色；GUI 启动不再带黑色控制台窗口（`ShowWindow(GetConsoleWindow(), SW_HIDE)`，`--smoke` 保留控制台）。

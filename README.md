@@ -53,7 +53,8 @@ kubeconfig.yaml      该集群的 kubeconfig（原文件）
 其他配置文件：
 
 ```
-%USERPROFILE%\.kubeterm\config.toml     default_kubectl / font = 字体路径 / kubectl_mirror
+%USERPROFILE%\.kubeterm\config.toml     default_kubectl / theme / font = 字体路径 / kubectl_mirror
+%USERPROFILE%\.kubeterm\schemes\*.xresources  自定义配色（可选，Xresources 格式）
 %USERPROFILE%\.kubeterm\layout.toml     上次窗口/tab/分屏结构（重启恢复新 shell）
 ```
 
