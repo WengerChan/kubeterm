@@ -4,7 +4,7 @@
 
 ## 当前状态
 
-产品骨架已可运行；多窗口与 Chrome 式拖标签已实现（命中判定有单测，Windows 上实际拖拽待 Server 2016 实测）。可行性验证（spike）全部通过：
+产品骨架已可运行；多窗口与 Chrome 式拖标签已在 Server 2016 RDP 实测通过。可行性验证（spike）全部通过：
 
 | | 检查 | 状态 |
 |---|---|---|
@@ -67,7 +67,7 @@ cargo run  --bin term-probe
 - 集群 tab：`demo · kube-system`，`echo $KUBECONFIG` 得到派生文件，`cat` 出来 `current-context: demo-ctx`、`namespace: kube-system` 已生效、相对证书路径保留。
 - 截图在测试时由 RDP 会话里抓取（`%TEMP%\shot.png`）。
 
-还没做的：分屏、选中/复制、滚动条、日志面板的 pod 选择、会话状态栏、内嵌 CJK 等宽字体；多窗口拖标签已实现，尚待在 Server 2016 RDP 上实测。
+还没做的：分屏、选中/复制、滚动条、日志面板的 pod 选择、会话状态栏、内嵌 CJK 等宽字体；多窗口拖标签已在 Server 2016 RDP 实测（100% 缩放），其他 DPI 缩放待测。
 
 ## 关键约束
 

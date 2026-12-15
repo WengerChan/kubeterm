@@ -5,7 +5,7 @@
 
 ## 一句话
 
-Windows Server 2016 上的 kubectl 客户端：终端优先，单进程单主窗口、标签页；每个 tab 是一个集群会话（`KUBECONFIG` 钉住 context/namespace），或本机 shell，或日志跟随；绿色 zip 解压即用。
+Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口、标签页；每个 tab 是一个集群会话（`KUBECONFIG` 钉住 context/namespace），或本机 shell，或日志跟随；绿色 zip 解压即用。
 
 ## 当前状态
 
@@ -16,7 +16,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程单主窗
 | P2 winpty 真 TTY | ✅ 在 Server 2016 build 14393 上通过（含 session 0） |
 | P3 渲染性能 | ✅ 通过：CPU 光栅 + 终端画布，60fps 刷屏 CPU 43% |
 | 产品骨架 | ✅ 可运行：pty / term / config / session / canvas / window loop / logs / dialogs |
-| 多窗口 + Chrome 式拖标签 | ✅ 已实现：拖到别的窗口标签栏 = 合并，拖出所有窗口 = 在该处新建窗口并聚焦，拖回原窗口 = 不动；标签拖动中跟着光标显示幽灵标签。`cargo test` 本机 30 个测试通过，Windows 目标 `cargo check` 通过；**还需在 Server 2016 RDP 里实测拖拽** |
+| 多窗口 + Chrome 式拖标签 | ✅ 已在 Server 2016 RDP 实测通过（build 14393，session 2，1440×900，`41ab090`）：拖到别的窗口标签栏 = 合并，拖出所有窗口 = 在该处新建窗口并聚焦，拖走单标签窗口的最后一个标签 = 源窗口关闭，落在原窗口/别的窗口主体 = 不动；拖动中幽灵标签跟光标，移动后的 tab 仍能输入和按窗口尺寸重排。本机 30 个测试通过、Windows 目标 `cargo check` 通过。不同 DPI（≠100%）缩放下的拖拽未测 |
 | 单元测试 | 30 个（config、logs、term、canvas 调色板、拖拽命中判定、活动标签下标），`cargo test` 不需要 Windows |
 | CI | `probe` / `checks` / `product` 三个 job，全绿；`product-bin` 分支发布 `kubeterm.exe` 和 `kubeterm.zip` |
 
@@ -25,17 +25,26 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程单主窗
 - `kubeterm.exe --smoke`（WinRM session 0）：winpty + busybox + 终端模型，`uname -a` 输出正确。
 - GUI（RDP session 2）：窗口居中、tab 栏、终端画布、键盘输入（含空格）、中文字体、`+`/`导入`/`日志` 对话框。
 - 集群 tab：`demo · kube-system — kubeterm`；`echo $KUBECONFIG` 指向 `.session-<pid>.yaml`，`cat` 出来 `current-context`、`namespace` 已改，相对证书路径保留。
-- 截图在 `docs/screenshots/`。
+- 多窗口拖标签（新构建 `41ab090`，RDP 里用 Win32 `SetCursorPos`/`mouse_event` 模拟鼠标 + 计划任务跑 PowerShell 截图）：
+  - 从 `demo + local` 窗口把 `local` 拖出到桌面 → 指针处新建 `local` 窗口，原窗口保留 `demo`。
+  - 把单标签窗口的 `local` 拖到另一窗口标签栏 → 合并成 `demo + local`，源窗口关闭、目标窗口聚焦。
+  - 把单标签窗口的 `local` 拖到所有窗口外 → 新建窗口，源窗口关闭。
+  - 拖到本窗口/另一窗口的终端主体 → 不做任何变化；拖动中目标窗口显示幽灵标签（`local`）。
+  - 移动后的 `local` 标签里 `echo MOVED-OK; uname -a` 正常输出，缩窄窗口后换行正确。
+  - 截图：`docs/screenshots/2026-12-15-drag-ghost.png`、`2026-12-15-drag-merged.png`、`2026-12-15-two-windows-typing.png`。
+- 截图其余在 `docs/screenshots/`。
 
 ## 已修过的坑（避免重踩）
 
 - 渲染必须走 `grid.display_iter()`；直接 `grid[Line(i)]` 忽略 scroll 偏移。
 - 多窗口：winit 的鼠标事件按窗口分发，拖到别的窗口/窗口外后源窗口收不到释放；Windows 上在 `about_to_wait` 里轮询 `GetCursorPos` + `GetAsyncKeyState`（`src/pointer.rs`），跨窗口松手不会丢。跨窗口放下后源窗口 egui 没见到 release，下一帧要补一个 `Event::PointerGone`。
 - 多窗口性能：pty 轮询（`pump`）从 `paint` 里拆出来，放在 `about_to_wait` 的 16ms 轮询里；只有活跃终端有新输出才请求重绘，否则每个窗口都会以 60fps 空转。
+- softbuffer 会交回上一帧的像素，`egui_software_backend` 只把非透明形状混合上去、不会清屏 → 标签栏每帧必须先把背景清掉（`src/window.rs` 的 `bytes[..bar_px*w].fill(...)`），否则删 tab、移动 tab、拖拽幽灵都会留下残影（在 RDP 实测里发现并修掉，`41ab090`）。
 - 标签命中判定是纯函数（`src/drag.rs` 的 `hit_test`）：窗口客户区矩形按物理像素、标签栏高度按各窗口 DPI 计算，最近聚焦/新建的窗口在顶层接收重叠落点。
 - 排版按列不按字符（宽字符 2 列）。
 - winpty：读管道到 EOF 会永久挂起（轮询 `PeekNamedPipe`）；子进程打印完立刻退出时最后一帧不冲（探针里停 1 秒）；环境块是替换不是合并（必须继承父进程环境）；默认 MSVC 构建缺 `vcruntime140.dll` → 必须 `+crt-static`。
 - WinRM：`cmd.exe` 8191 字符限制（PSRP 传大文件）；Server 2016 的 PowerShell 默认不启用 TLS 1.2（下载 GitHub/dl.k8s.io 要显式设）。
+- 通过 WinRM 向服务器传 exe：pywinrm 的 `run_ps` 走 `powershell -encodedcommand`，脚本约 3KB 就超 8191 字符；改用 WinRM 协议 `send_command_input` 把原始二进制按 ≤64KB 分块写到 `[Console]::OpenStandardInput()`，服务器端 PowerShell `CopyTo` 落盘，6.7MB/113 块约十几秒，SHA256 校验一致。
 - egui 自带字体没有中文 → 标签栏中文显示 □□；已把系统 CJK 字体加进 egui 的两个 font family。
 - 空格在 winit 里是 `Key::Named(NamedKey::Space)`，不是 `Character`。
 - 终端画布必须在 egui 之后铺？不：**先铺画布、再 egui 画在上层**，否则对话框被盖住。
@@ -91,7 +100,7 @@ kubeconfig.yaml   集群 kubeconfig
 4. 会话状态栏（连接 · context · namespace · kubectl 版本）与 tab 颜色条（D16 只做了标题）
 5. 内嵌 CJK 等宽字体（当前终端 CJK 走系统字体回退）
 6. 真实集群上的 `kubectl exec -it` / vim 交互、resize 重绘
-7. **多窗口拖标签的 Server 2016 RDP 实测**（`src/drag.rs`、`src/pointer.rs`、`src/window.rs`；尤其是跨窗口松手、不同 DPI 的窗口、拖出最后一个标签后源窗口关闭）
+7. 不同 DPI（≠100%）缩放下的跨窗口拖拽实测（目前只在 100% 缩放的 1440×900 RDP 里验证）
 8. 自动更新、签名、安装包（v1 暂不做）
 
 ## 不在本仓库里 / 需要留意

@@ -202,4 +202,5 @@ kubeconfig 的导入交互（粘贴 / 选文件）、日志过滤与高亮、命
 
 - 2026-12-14：初版。设计与 spike 范围由一轮 grilling 定稿。
 - 2026-12-15：P3 通过（CPU 光栅 + 终端画布，60fps 刷屏 CPU 43%）；产品骨架落地（pty/term/config/session/canvas/window loop），CI 打出绿色 zip；D20、D21 补充。
-- 2026-12-15（续）：多窗口 + 拖标签实现（`src/window.rs`、`src/drag.rs`、`src/pointer.rs`）；拖拽命中判定 7 个单测 + 活动标签 3 个单测，共 30 个测试；Windows 目标 `cargo check` 通过，Server 2016 实测待做。
+- 2026-12-15（续）：多窗口 + 拖标签实现（`src/window.rs`、`src/drag.rs`、`src/pointer.rs`）；拖拽命中判定 7 个单测 + 活动标签 3 个单测，共 30 个测试；Windows 目标 `cargo check` 通过。
+- 2026-12-15（再续）：在 Server 2016 build 14393 RDP 上实测多窗口拖标签通过（拖出建窗、拖入标签栏合并、拖走最后一个标签关源窗口、落在窗口主体不动、幽灵标签、移动后输入/重排）；修复标签栏每帧不清屏导致旧标签和幽灵残影（`41ab090`）。不同 DPI 缩放待测。
