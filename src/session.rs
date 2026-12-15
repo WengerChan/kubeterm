@@ -50,11 +50,13 @@ impl Session {
     /// A shell with no cluster: the local tab.
     pub fn local(cols: usize, rows: usize) -> io::Result<Session> {
         let busybox = config::busybox();
+        let home = config::home();
         Self::spawn(
             Identity::local(),
             &busybox,
             &["sh"],
             config::session_env(None),
+            home.as_deref(),
             cols,
             rows,
         )
@@ -76,7 +78,16 @@ impl Session {
         };
         let env = config::session_env(Some(&derived));
         let busybox = config::busybox();
-        Self::spawn(identity, &busybox, &["sh"], env, cols, rows)
+        let home = config::home();
+        Self::spawn(
+            identity,
+            &busybox,
+            &["sh"],
+            env,
+            home.as_deref(),
+            cols,
+            rows,
+        )
     }
 
     fn spawn(
@@ -84,6 +95,7 @@ impl Session {
         program: &PathBuf,
         args: &[&str],
         env: Vec<(String, String)>,
+        cwd: Option<&str>,
         cols: usize,
         rows: usize,
     ) -> io::Result<Session> {
@@ -91,7 +103,7 @@ impl Session {
         let shell = pty::spawn(
             &program.to_string_lossy(),
             args,
-            None,
+            cwd,
             &env,
             cols as u16,
             rows as u16,
@@ -148,7 +160,16 @@ impl Session {
             kubectl: connection.file.kubectl.clone(),
         };
         let busybox = config::busybox();
-        Self::spawn(identity, &busybox, &["sh", "-c", &script], env, cols, rows)
+        let home = config::home();
+        Self::spawn(
+            identity,
+            &busybox,
+            &["sh", "-c", &script],
+            env,
+            home.as_deref(),
+            cols,
+            rows,
+        )
     }
 
     /// Feeds all pending pty output into the terminal. Returns true if anything

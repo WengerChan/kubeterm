@@ -89,6 +89,13 @@ pub fn busybox() -> PathBuf {
     bin_dir().join("busybox.exe")
 }
 
+/// The user's home directory, where a local shell starts.
+pub fn home() -> Option<String> {
+    std::env::var("USERPROFILE")
+        .ok()
+        .or_else(|| std::env::var("HOME").ok())
+}
+
 /// A system CJK font to fall back to for characters Hack has no glyph for. Windows
 /// ships Microsoft YaHei and SimSun; either works. The product will bundle a
 /// monospace CJK subset instead (design D14) once the UI is stable.

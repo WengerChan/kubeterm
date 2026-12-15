@@ -637,13 +637,29 @@ impl ApplicationHandler for App {
             None,
             None,
         );
-        let fonts = egui::FontDefinitions::default();
+        let mut fonts = egui::FontDefinitions::default();
         let font = fonts
             .font_data
             .get("Hack")
             .expect("egui ships Hack")
             .font
             .to_vec();
+        // egui's own fonts have no CJK: the tab bar's Chinese labels were boxes. Add a
+        // system CJK font to both families as a fallback.
+        let egui_ctx = {
+            if let Some(cjk) = config::cjk_font() {
+                fonts.font_data.insert(
+                    "cjk".into(),
+                    std::sync::Arc::new(egui::FontData::from_owned(cjk)),
+                );
+                for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                    fonts.families.entry(family).or_default().push("cjk".into());
+                }
+            }
+            egui_ctx
+        };
+        let _ = &egui_ctx;
+        egui_ctx.set_fonts(fonts);
         let mut running = Running {
             window,
             surface,
