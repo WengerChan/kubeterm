@@ -15,6 +15,12 @@ pub enum Icon {
     Upload,
     Settings,
     Close,
+    Minimize,
+    Maximize,
+    Restore,
+    Search,
+    SplitRight,
+    SplitDown,
     ChevronRight,
     Check,
     Keyboard,
@@ -116,6 +122,28 @@ pub fn paint(painter: &egui::Painter, rect: Rect, color: Color32, icon: Icon) {
             painter.circle_stroke(p(0.0, 0.0), 0.66 * h, stroke);
             dot(0.0, -0.32, 0.085);
             line(&[(0.0, -0.06), (0.0, 0.36)]);
+        }
+        Icon::Minimize => {
+            line(&[(-0.46, 0.0), (0.46, 0.0)]);
+        }
+        Icon::Maximize => {
+            poly(&[(-0.42, -0.42), (0.42, -0.42), (0.42, 0.42), (-0.42, 0.42)]);
+        }
+        Icon::Restore => {
+            poly(&[(-0.06, -0.44), (0.44, -0.44), (0.44, 0.06)]);
+            poly(&[(-0.44, -0.06), (0.06, -0.06), (0.06, 0.44), (-0.44, 0.44)]);
+        }
+        Icon::Search => {
+            painter.circle_stroke(p(-0.1, -0.1), 0.44 * h, stroke);
+            line(&[(0.22, 0.22), (0.6, 0.6)]);
+        }
+        Icon::SplitRight => {
+            poly(&[(-0.62, -0.52), (0.62, -0.52), (0.62, 0.52), (-0.62, 0.52)]);
+            line(&[(0.06, -0.52), (0.06, 0.52)]);
+        }
+        Icon::SplitDown => {
+            poly(&[(-0.62, -0.52), (0.62, -0.52), (0.62, 0.52), (-0.62, 0.52)]);
+            line(&[(-0.62, 0.04), (0.62, 0.04)]);
         }
     }
 }

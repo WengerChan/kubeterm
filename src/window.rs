@@ -455,6 +455,10 @@ pub(crate) enum WindowAction {
         /// Pointer position inside the client area, in egui points.
         local: (f32, f32),
     },
+    /// Start the OS move loop from the integrated title bar.
+    StartWindowDrag,
+    /// The title bar's close button asked to close this window.
+    Close,
 }
 
 pub(crate) enum Open {
@@ -662,6 +666,8 @@ pub(crate) struct WindowState {
     new_tab: bool,
     /// The keyboard-shortcut cheat sheet is open.
     help: bool,
+    /// The command palette (Ctrl+Shift+P) is open, with its query and selection.
+    palette: Option<PaletteState>,
     /// The drop happened in another window, so egui never saw the button release.
     cancel_pointer: bool,
     /// Last pointer position in client-area physical pixels.
@@ -729,6 +735,7 @@ impl WindowState {
             logs: None,
             new_tab: false,
             help: false,
+            palette: None,
             cancel_pointer: false,
             cursor: None,
             drag: None,
@@ -748,9 +755,27 @@ impl WindowState {
     fn modal_open(&self) -> bool {
         self.new_tab
             || self.help
+            || self.palette.is_some()
             || self.logs.is_some()
             || self.import.is_some()
             || self.settings.is_some()
+    }
+
+    /// Which window edge is the pointer on? Borderless windows get their resize
+    /// affordance from the app itself (see `drag_resize_window`).
+    fn resize_direction(&self, point: Point) -> Option<winit::window::ResizeDirection> {
+        if self.window.is_maximized() {
+            return None;
+        }
+        let size = self.window.inner_size();
+        let scale = self.window.scale_factor() as f32;
+        let edge = (5.0 * scale).round().max(4.0) as i32;
+        resize_direction_from_edges(
+            point.x < edge,
+            point.x >= size.width as i32 - edge,
+            point.y < edge,
+            point.y >= size.height as i32 - edge,
+        )
     }
 
     /// The client area and tab-bar height in physical pixels, for drag hit testing.
@@ -1277,6 +1302,16 @@ impl WindowState {
             x: cursor.0.round() as i32,
             y: cursor.1.round() as i32,
         };
+        // The top edge lives above the tab bar (egui territory) so it gets its
+        // own early resize check; the other edges go through the content path
+        // below where scrollbars and dividers keep priority.
+        let edge = (5.0 * self.window.scale_factor() as f32).round().max(4.0) as i32;
+        if point.y < edge {
+            if let Some(direction) = self.resize_direction(point) {
+                self.start_window_resize(direction);
+                return;
+            }
+        }
         let content = self.content_rect();
         if !content.contains(point) {
             return;
@@ -1327,6 +1362,10 @@ impl WindowState {
             )
         };
         let (pane_id, anchor, row, col, in_terminal) = prepared;
+        if let Some(direction) = self.resize_direction(point) {
+            self.start_window_resize(direction);
+            return;
+        }
         if !in_terminal {
             // Clicking the status bar (now a bottom strip) only focuses the pane; no
             // text selection.
@@ -1378,6 +1417,12 @@ impl WindowState {
         } else {
             None
         };
+        self.next_frame = Instant::now();
+    }
+
+    fn start_window_resize(&mut self, direction: winit::window::ResizeDirection) {
+        let _ = self.window.drag_resize_window(direction);
+        self.cancel_pointer = true;
         self.next_frame = Instant::now();
     }
 
@@ -1560,6 +1605,10 @@ impl WindowState {
         self.pump();
         // Decided before the softbuffer borrow so the whole frame agrees on it.
         let modal_open = self.modal_open();
+        let maximized = self.window.is_maximized();
+        let window_px = self.window.inner_size();
+        let edge_px = (5.0 * self.window.scale_factor() as f32).round().max(4.0);
+        let resizable = !maximized;
 
         let content = self.content_rect();
         let gap = self.splitter_px();
@@ -1640,6 +1689,13 @@ impl WindowState {
         let mut open_logs = false;
         let mut open_new_tab = false;
         let mut open_help = false;
+        let mut open_palette = false;
+        let mut window_minimize = false;
+        let mut window_maximize = false;
+        let mut window_close = false;
+        let mut window_drag = false;
+        let mut palette_action: Option<PaletteAction> = None;
+        let mut palette_close = false;
         let mut settings_download: Option<String> = None;
         let mut settings_set_default: Option<String> = None;
         let mut settings_save_config = false;
@@ -1661,7 +1717,7 @@ impl WindowState {
             egui::Area::new(egui::Id::new("tab-bar"))
                 .fixed_pos(egui::pos2(0.0, 0.0))
                 .show(ui.ctx(), |ui| {
-                    let actions = paint_tab_bar(ui, &chips, active, &theme);
+                    let actions = paint_tab_bar(ui, &chips, active, &theme, maximized);
                     if !modal_open {
                         switched = actions.switched;
                         drag_start = actions.drag_start;
@@ -1671,6 +1727,11 @@ impl WindowState {
                         open_logs = actions.open_logs;
                         open_settings = actions.open_settings;
                         open_help = actions.open_help;
+                        open_palette = actions.open_palette;
+                        window_minimize = actions.window_minimize;
+                        window_maximize = actions.window_maximize;
+                        window_close = actions.window_close;
+                        window_drag = actions.window_drag;
                     }
                 });
             for info in status_infos.iter() {
@@ -1729,6 +1790,27 @@ impl WindowState {
             }
             if self.help && help_dialog_ui(ui.ctx(), &theme) {
                 close_help = true;
+            }
+            if let Some(palette) = self.palette.as_mut() {
+                let outcome = palette_ui(ui.ctx(), palette, &chips, &connections, &theme);
+                palette_action = outcome.action;
+                if outcome.close {
+                    palette_close = true;
+                }
+            }
+            if !modal_open && self.drag.is_none() && resizable {
+                if let Some(pos) = ui.ctx().pointer_latest_pos() {
+                    let px = pos.x * ui_scale;
+                    let py = pos.y * ui_scale;
+                    if let Some(direction) = resize_direction_from_edges(
+                        px < edge_px,
+                        px >= window_px.width as f32 - edge_px,
+                        py < edge_px,
+                        py >= window_px.height as f32 - edge_px,
+                    ) {
+                        ui.ctx().set_cursor_icon(resize_cursor(direction));
+                    }
+                }
             }
             if let Some(ghost) = ghost.as_ref() {
                 egui::Area::new(egui::Id::new("drag-ghost"))
@@ -1923,6 +2005,10 @@ impl WindowState {
             self.help = false;
             urgent = true;
         }
+        if open_palette {
+            self.palette = Some(PaletteState::new());
+            urgent = true;
+        }
         if open_settings {
             self.settings = Some(SettingsDialog::new());
             urgent = true;
@@ -2090,6 +2176,51 @@ impl WindowState {
             }
         }
 
+        if palette_close {
+            self.palette = None;
+            urgent = true;
+        }
+        if let Some(action) = palette_action {
+            self.palette = None;
+            urgent = true;
+            match action {
+                PaletteAction::SwitchTab(index) => {
+                    if index < self.tabs.len() {
+                        self.active = index;
+                        if let Some(tab) = self.tabs.get_mut(self.active) {
+                            tab.mark_all_dirty();
+                        }
+                        self.update_layout();
+                        self.refresh_title();
+                    }
+                }
+                PaletteAction::OpenConnection(index) => self.open_tab(Open::Connection(index)),
+                PaletteAction::NewLocal => self.open_tab(Open::Local),
+                PaletteAction::SplitHorizontal => self.split_active(Orientation::Horizontal),
+                PaletteAction::SplitVertical => self.split_active(Orientation::Vertical),
+                PaletteAction::Settings => self.settings = Some(SettingsDialog::new()),
+                PaletteAction::Import => self.import = Some(ImportDialog::new()),
+                PaletteAction::Logs => {
+                    let connections = config::load_connections();
+                    let namespace = connections
+                        .first()
+                        .map(default_log_namespace)
+                        .unwrap_or_else(|| "default".into());
+                    self.logs = Some(LogDialog::new(0, namespace.clone()));
+                    self.start_log_list(0, namespace);
+                }
+                PaletteAction::Help => self.help = true,
+            }
+        }
+        if window_minimize {
+            self.window.set_minimized(true);
+        }
+        if window_maximize {
+            let now = self.window.is_maximized();
+            self.window.set_maximized(!now);
+            urgent = true;
+        }
+
         // Terminal output wakes the window through `pump` in the event loop, so this
         // frame only needs to honour egui own animation/repaint request.
         let egui_delay = full_output
@@ -2105,6 +2236,13 @@ impl WindowState {
             self.next_frame = Instant::now();
         }
 
+        if window_close {
+            return Some(WindowAction::Close);
+        }
+        if window_drag {
+            self.cancel_pointer = true;
+            return Some(WindowAction::StartWindowDrag);
+        }
         if let Some((tab_id, title, local)) = drag_start {
             self.next_frame = Instant::now();
             return Some(WindowAction::StartDrag {
@@ -2222,6 +2360,11 @@ impl WindowState {
         let shift = self.modifiers.shift_key();
         if ctrl && shift {
             if let Key::Character(text) = &event.logical_key {
+                if text.eq_ignore_ascii_case("p") {
+                    self.palette = Some(PaletteState::new());
+                    self.next_frame = Instant::now();
+                    return;
+                }
                 if text.eq_ignore_ascii_case("t") {
                     self.open_tab(Open::Local);
                     return;
@@ -3153,7 +3296,8 @@ fn kbd(ui: &mut egui::Ui, theme: &Theme, keys: &str) {
 }
 
 fn help_dialog_ui(ctx: &egui::Context, theme: &Theme) -> bool {
-    let shortcuts: [(&str, &str); 12] = [
+    let shortcuts: [(&str, &str); 13] = [
+        ("Ctrl+Shift+P", "命令面板：搜索标签、连接与命令"),
         ("Ctrl+Shift+T", "新建本地标签"),
         ("Ctrl+Shift+W", "关闭当前标签"),
         ("Ctrl+Tab", "切换到下一个标签"),
@@ -3195,6 +3339,377 @@ fn help_dialog_ui(ctx: &egui::Context, theme: &Theme) -> bool {
         },
     );
     close
+}
+
+// ---------------------------------------------------------------------------
+// Command palette (Ctrl+Shift+P)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+enum PaletteAction {
+    SwitchTab(usize),
+    OpenConnection(usize),
+    NewLocal,
+    SplitHorizontal,
+    SplitVertical,
+    Settings,
+    Import,
+    Logs,
+    Help,
+}
+
+struct PaletteState {
+    query: String,
+    selected: usize,
+    focus_pending: bool,
+}
+
+impl PaletteState {
+    fn new() -> PaletteState {
+        PaletteState {
+            query: String::new(),
+            selected: 0,
+            focus_pending: true,
+        }
+    }
+}
+
+struct PaletteOutcome {
+    action: Option<PaletteAction>,
+    close: bool,
+}
+
+struct PaletteEntry {
+    group: &'static str,
+    title: String,
+    subtitle: String,
+    icon: Icon,
+    color: egui::Color32,
+    hint: &'static str,
+    action: PaletteAction,
+}
+
+fn palette_entries(
+    tabs: &[TabChip],
+    connections: &[config::Connection],
+    theme: &Theme,
+) -> Vec<PaletteEntry> {
+    let mut entries = Vec::new();
+    let command =
+        |title: &str, subtitle: &str, icon: Icon, hint: &'static str, action| PaletteEntry {
+            group: "命令",
+            title: title.to_string(),
+            subtitle: subtitle.to_string(),
+            icon,
+            color: theme.accent,
+            hint,
+            action,
+        };
+    entries.push(command(
+        "新建本地标签",
+        "在当前窗口打开本地 BusyBox shell",
+        Icon::Terminal,
+        "Ctrl+Shift+T",
+        PaletteAction::NewLocal,
+    ));
+    entries.push(command(
+        "左右分屏",
+        "当前窗格新增一个右侧窗格",
+        Icon::SplitRight,
+        "Ctrl+Shift+D",
+        PaletteAction::SplitHorizontal,
+    ));
+    entries.push(command(
+        "上下分屏",
+        "当前窗格新增一个下方窗格",
+        Icon::SplitDown,
+        "Ctrl+Shift+E",
+        PaletteAction::SplitVertical,
+    ));
+    entries.push(command(
+        "导入 kubeconfig",
+        "保存为本地连接，并在新标签中打开",
+        Icon::Upload,
+        "",
+        PaletteAction::Import,
+    ));
+    entries.push(command(
+        "日志面板",
+        "选择 pod 并跟随它的日志",
+        Icon::Logs,
+        "",
+        PaletteAction::Logs,
+    ));
+    entries.push(command(
+        "设置",
+        "外观、kubectl 与终端",
+        Icon::Settings,
+        "",
+        PaletteAction::Settings,
+    ));
+    entries.push(command(
+        "快捷键与手势",
+        "常用操作一览",
+        Icon::Keyboard,
+        "",
+        PaletteAction::Help,
+    ));
+    for (index, chip) in tabs.iter().enumerate() {
+        entries.push(PaletteEntry {
+            group: "标签",
+            title: match &chip.namespace {
+                Some(ns) => format!("{} · {ns}", chip.name),
+                None => chip.name.clone(),
+            },
+            subtitle: "切换到该标签".to_string(),
+            icon: chip.kind.icon(),
+            color: chip.color.unwrap_or(theme.accent),
+            hint: "切换",
+            action: PaletteAction::SwitchTab(index),
+        });
+    }
+    for (index, connection) in connections.iter().enumerate() {
+        entries.push(PaletteEntry {
+            group: "连接",
+            title: connection.file.name.clone(),
+            subtitle: connection_summary(connection),
+            icon: Icon::Cluster,
+            color: connection
+                .file
+                .color
+                .as_deref()
+                .and_then(parse_color)
+                .unwrap_or(theme.accent),
+            hint: "新标签",
+            action: PaletteAction::OpenConnection(index),
+        });
+    }
+    entries
+}
+
+/// The command palette: a search-led panel that switches tabs, opens connections
+/// and runs every chrome action from the keyboard.
+fn palette_ui(
+    ctx: &egui::Context,
+    state: &mut PaletteState,
+    tabs: &[TabChip],
+    connections: &[config::Connection],
+    theme: &Theme,
+) -> PaletteOutcome {
+    use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Vec2};
+
+    let mut outcome = PaletteOutcome {
+        action: None,
+        close: false,
+    };
+    let entries = palette_entries(tabs, connections, theme);
+
+    let area = egui::Modal::default_area(egui::Id::new("palette-modal"))
+        .anchor(Align2::CENTER_TOP, egui::vec2(0.0, 84.0));
+    let modal = egui::Modal::new(egui::Id::new("palette-modal"))
+        .area(area)
+        .backdrop_color(if theme.dark {
+            egui::Color32::from_black_alpha(150)
+        } else {
+            egui::Color32::from_black_alpha(70)
+        })
+        .frame(
+            egui::Frame::new()
+                .fill(theme.surface)
+                .stroke(egui::Stroke::new(1.0_f32, theme.border_strong))
+                .corner_radius(CornerRadius::same(16))
+                .shadow(theme.modal_shadow())
+                .inner_margin(egui::Margin::same(0)),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(640.0);
+            ui.add_space(6.0);
+            let before = state.query.clone();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(14.0);
+                let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                icons::paint(ui.painter(), icon_rect, theme.faint, Icon::Search);
+                ui.add_space(5.0);
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut state.query)
+                        .hint_text(
+                            egui::RichText::new("搜索标签、连接或命令…")
+                                .size(15.0)
+                                .color(theme.faint),
+                        )
+                        .font(FontId::proportional(15.0))
+                        .desired_width(510.0)
+                        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 12))),
+                );
+                if state.focus_pending {
+                    response.request_focus();
+                    state.focus_pending = false;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(12.0);
+                    kbd(ui, theme, "Esc");
+                });
+            });
+            ui.add_space(4.0);
+            hairline(ui, theme);
+
+            let q = state.query.trim().to_lowercase();
+            let mut filtered: Vec<&PaletteEntry> = entries
+                .iter()
+                .filter(|entry| {
+                    if q.is_empty() {
+                        // The landing view stays short: common commands first; typing
+                        // brings in tabs and connections as search results.
+                        entry.group == "命令"
+                    } else {
+                        entry.title.to_lowercase().contains(&q)
+                            || entry.subtitle.to_lowercase().contains(&q)
+                            || entry.group.to_lowercase().contains(&q)
+                    }
+                })
+                .collect();
+            filtered.truncate(12);
+            if state.query != before {
+                state.selected = 0;
+            }
+            if state.selected >= filtered.len() {
+                state.selected = filtered.len().saturating_sub(1);
+            }
+
+            let down =
+                ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+            let up = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+            if down && !filtered.is_empty() {
+                state.selected = (state.selected + 1) % filtered.len();
+            }
+            if up && !filtered.is_empty() {
+                state.selected = (state.selected + filtered.len() - 1) % filtered.len();
+            }
+            let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+
+            ui.add_space(6.0);
+            if filtered.is_empty() {
+                ui.add_space(30.0);
+                painter_center_text(ui, "没有匹配的命令", theme.muted);
+                ui.add_space(30.0);
+            } else {
+                let mut last_group = "";
+                for (index, entry) in filtered.iter().enumerate() {
+                    if entry.group != last_group {
+                        let (grect, _) =
+                            ui.allocate_exact_size(Vec2::new(640.0, 26.0), Sense::hover());
+                        ui.painter().text(
+                            Pos2::new(grect.left() + 20.0, grect.center().y),
+                            Align2::LEFT_CENTER,
+                            entry.group,
+                            FontId::proportional(10.5),
+                            theme.faint,
+                        );
+                        last_group = entry.group;
+                    }
+                    let (rect, response) =
+                        ui.allocate_exact_size(Vec2::new(640.0, 42.0), Sense::click());
+                    let selected = index == state.selected;
+                    let hot = response.hovered();
+                    let painter = ui.painter();
+                    if selected || hot {
+                        let inner = rect.shrink2(Vec2::new(8.0, 2.0));
+                        painter.rect_filled(
+                            inner,
+                            CornerRadius::same(8),
+                            if selected {
+                                Theme::alpha(theme.accent, if theme.dark { 34 } else { 26 })
+                            } else {
+                                Theme::alpha(theme.surface_hover, 210)
+                            },
+                        );
+                        if selected {
+                            painter.rect_filled(
+                                Rect::from_min_size(
+                                    Pos2::new(inner.left(), inner.top() + 7.0),
+                                    Vec2::new(2.5, inner.height() - 14.0),
+                                ),
+                                CornerRadius::same(2),
+                                theme.accent,
+                            );
+                        }
+                    }
+                    let icon_rect = Rect::from_center_size(
+                        Pos2::new(rect.left() + 37.0, rect.center().y),
+                        Vec2::splat(16.0),
+                    );
+                    icons::paint(painter, icon_rect, entry.color, entry.icon);
+                    let title_rect = painter.text(
+                        Pos2::new(rect.left() + 56.0, rect.center().y),
+                        Align2::LEFT_CENTER,
+                        entry.title.as_str(),
+                        FontId::proportional(13.0),
+                        theme.text,
+                    );
+                    painter.text(
+                        Pos2::new(title_rect.right() + 12.0, rect.center().y),
+                        Align2::LEFT_CENTER,
+                        entry.subtitle.as_str(),
+                        FontId::proportional(11.5),
+                        theme.muted,
+                    );
+                    if !entry.hint.is_empty() {
+                        painter.text(
+                            Pos2::new(rect.right() - 18.0, rect.center().y),
+                            Align2::RIGHT_CENTER,
+                            entry.hint,
+                            FontId::proportional(10.5),
+                            theme.faint,
+                        );
+                    }
+                    if hot {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if response.clicked() {
+                        outcome.action = Some(entry.action.clone());
+                    }
+                }
+                ui.add_space(8.0);
+            }
+
+            hairline(ui, theme);
+            ui.horizontal(|ui| {
+                ui.add_space(16.0);
+                ui.spacing_mut().item_spacing.x = 5.0;
+                kbd(ui, theme, "↑↓");
+                ui.label(egui::RichText::new("选择").size(10.5).color(theme.faint));
+                ui.add_space(8.0);
+                kbd(ui, theme, "↵");
+                ui.label(egui::RichText::new("执行").size(10.5).color(theme.faint));
+                ui.add_space(8.0);
+                kbd(ui, theme, "Esc");
+                ui.label(egui::RichText::new("关闭").size(10.5).color(theme.faint));
+            });
+            ui.add_space(10.0);
+
+            if enter && outcome.action.is_none() {
+                if let Some(entry) = filtered.get(state.selected) {
+                    outcome.action = Some(entry.action.clone());
+                }
+            }
+        });
+    if modal.should_close() {
+        outcome.close = true;
+    }
+    outcome
+}
+
+fn painter_center_text(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 20.0), egui::Sense::hover());
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::proportional(13.0),
+        color,
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -3945,6 +4460,36 @@ fn import_dialog_ui(
     actions
 }
 
+fn resize_direction_from_edges(
+    left: bool,
+    right: bool,
+    top: bool,
+    bottom: bool,
+) -> Option<winit::window::ResizeDirection> {
+    use winit::window::ResizeDirection;
+    Some(match (left, right, top, bottom) {
+        (true, _, true, _) => ResizeDirection::NorthWest,
+        (_, true, true, _) => ResizeDirection::NorthEast,
+        (true, _, _, true) => ResizeDirection::SouthWest,
+        (_, true, _, true) => ResizeDirection::SouthEast,
+        (true, _, _, _) => ResizeDirection::West,
+        (_, true, _, _) => ResizeDirection::East,
+        (_, _, true, _) => ResizeDirection::North,
+        (_, _, _, true) => ResizeDirection::South,
+        _ => return None,
+    })
+}
+
+fn resize_cursor(direction: winit::window::ResizeDirection) -> egui::CursorIcon {
+    use winit::window::ResizeDirection as R;
+    match direction {
+        R::North | R::South => egui::CursorIcon::ResizeVertical,
+        R::East | R::West => egui::CursorIcon::ResizeHorizontal,
+        R::NorthEast | R::SouthWest => egui::CursorIcon::ResizeNeSw,
+        R::NorthWest | R::SouthEast => egui::CursorIcon::ResizeNwSe,
+    }
+}
+
 /// Blend two colours: t=0 is `a`, t=1 is `b` (used for hover fades).
 fn color_mix(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
     let t = t.clamp(0.0, 1.0);
@@ -3955,6 +4500,25 @@ fn color_mix(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
         f(a.b(), b.b()),
         f(a.a(), b.a()),
     )
+}
+
+/// A four-corner colour gradient rectangle (egui mesh).
+fn gradient_quad(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    top_left: egui::Color32,
+    top_right: egui::Color32,
+    bottom_left: egui::Color32,
+    bottom_right: egui::Color32,
+) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), top_left);
+    mesh.colored_vertex(rect.right_top(), top_right);
+    mesh.colored_vertex(rect.left_bottom(), bottom_left);
+    mesh.colored_vertex(rect.right_bottom(), bottom_right);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(2, 1, 3);
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// What the tab strip asked for this frame; the paint pass applies it afterwards.
@@ -3968,16 +4532,22 @@ struct TabBarActions {
     open_logs: bool,
     open_settings: bool,
     open_help: bool,
+    open_palette: bool,
+    window_minimize: bool,
+    window_maximize: bool,
+    window_close: bool,
+    window_drag: bool,
 }
 
-/// The tab strip: a wordmark tile on the left, attached tabs (the active one is
-/// the terminal background and carries a colour rule), a plus button, and quiet
-/// icon actions on the right. Every colour comes from the selected scheme.
+/// The tab strip is also the window's title bar: brand mark, attached tabs, a
+/// command pill and quiet icon actions on the right, and themed caption buttons
+/// flush against the top-right corner. Every colour comes from the scheme.
 fn paint_tab_bar(
     ui: &mut egui::Ui,
     chips: &[TabChip],
     active: usize,
     theme: &crate::theme::Theme,
+    maximized: bool,
 ) -> TabBarActions {
     use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Vec2};
 
@@ -3985,7 +4555,26 @@ fn paint_tab_bar(
     let width = ui.ctx().content_rect().width().max(1.0);
     let (bar, _) = ui.allocate_exact_size(Vec2::new(width, BAR_HEIGHT), Sense::hover());
     let painter = ui.painter().clone();
+
+    // A shallow vertical sheen plus a low accent wash from the left; the bar
+    // reads as a lit title bar rather than a flat rectangle.
     painter.rect_filled(bar, 0.0, theme.bar_bg);
+    gradient_quad(
+        &painter,
+        Rect::from_min_size(bar.min, Vec2::new(width, 26.0)),
+        Theme::alpha(theme.bar_top, 160),
+        Theme::alpha(theme.bar_top, 70),
+        egui::Color32::TRANSPARENT,
+        egui::Color32::TRANSPARENT,
+    );
+    gradient_quad(
+        &painter,
+        Rect::from_min_size(bar.min, Vec2::new(width.min(480.0), BAR_HEIGHT)),
+        Theme::alpha(theme.accent, if theme.dark { 26 } else { 12 }),
+        egui::Color32::TRANSPARENT,
+        Theme::alpha(theme.accent, if theme.dark { 8 } else { 3 }),
+        egui::Color32::TRANSPARENT,
+    );
     painter.hline(
         bar.x_range(),
         bar.top() + 0.5,
@@ -3997,29 +4586,82 @@ fn paint_tab_bar(
         egui::Stroke::new(1.0_f32, theme.divider),
     );
 
-    // Right-hand actions, laid out from the edge inwards. They keep their labels
-    // until the window gets narrow, then collapse to icon-only buttons.
-    let with_labels = width >= 720.0;
-    let mut right = width - 10.0;
-    let action_specs: [(&str, Icon, u8, &str); 4] = [
-        ("帮助", Icon::Keyboard, 3, "快捷键与手势"),
-        ("设置", Icon::Settings, 2, "设置"),
-        ("日志", Icon::Logs, 1, "日志面板"),
-        ("导入", Icon::Upload, 0, "导入 kubeconfig"),
+    // ---- caption buttons: flush in the top-right corner, themed ------------
+    let cap_w = 46.0_f32;
+    let cap_x = width - 3.0 * cap_w;
+    let cap_icons: [(Icon, &str); 3] = [
+        (Icon::Minimize, "最小化"),
+        (
+            if maximized {
+                Icon::Restore
+            } else {
+                Icon::Maximize
+            },
+            if maximized { "还原" } else { "最大化" },
+        ),
+        (Icon::Close, "关闭"),
     ];
-    for (label, icon, kind, tooltip) in action_specs {
-        let galley =
-            painter.layout_no_wrap(label.to_string(), FontId::proportional(12.5), theme.muted);
-        let button_w = if with_labels {
-            20.0 + 15.0 + 6.0 + galley.size().x + 10.0
-        } else {
-            32.0
-        };
+    for (i, (icon, tip)) in cap_icons.iter().enumerate() {
         let rect = Rect::from_min_size(
-            Pos2::new(right - button_w, (BAR_HEIGHT - 30.0) / 2.0),
-            Vec2::new(button_w, 30.0),
+            Pos2::new(cap_x + i as f32 * cap_w, 0.0),
+            Vec2::new(cap_w, BAR_HEIGHT),
         );
-        right -= button_w + 2.0;
+        let id = egui::Id::new(("caption", i));
+        let response = ui.interact(rect, id, Sense::click());
+        let hover = ui
+            .ctx()
+            .animate_bool_with_time(id.with("hover"), response.hovered(), 0.1);
+        if hover > 0.0 {
+            let fill = if i == 2 {
+                Theme::alpha(theme.danger, (hover * 255.0) as u8)
+            } else {
+                Theme::alpha(theme.surface_hover, (hover * 255.0) as u8)
+            };
+            painter.rect_filled(rect, 0.0, fill);
+        }
+        let fg = if i == 2 && hover > 0.0 {
+            egui::Color32::WHITE
+        } else {
+            color_mix(theme.muted, theme.text, hover)
+        };
+        icons::paint(
+            &painter,
+            Rect::from_center_size(rect.center(), Vec2::splat(12.0)),
+            fg,
+            *icon,
+        );
+        let response = response.on_hover_text(*tip);
+        if response.clicked() {
+            if i == 0 {
+                actions.window_minimize = true;
+            } else if i == 1 {
+                actions.window_maximize = true;
+            } else {
+                actions.window_close = true;
+            }
+        }
+    }
+    let mut right = cap_x - 11.0;
+    painter.vline(
+        right,
+        egui::Rangef::new(12.0, BAR_HEIGHT - 12.0),
+        egui::Stroke::new(1.0_f32, theme.divider),
+    );
+    right -= 10.0;
+
+    // ---- quiet icon actions --------------------------------------------------
+    let utility: [(Icon, u8, &str); 4] = [
+        (Icon::Upload, 0, "导入 kubeconfig"),
+        (Icon::Logs, 1, "日志面板"),
+        (Icon::Settings, 2, "设置"),
+        (Icon::Keyboard, 3, "快捷键与手势"),
+    ];
+    for (icon, kind, tip) in utility.iter().rev() {
+        let rect = Rect::from_min_size(
+            Pos2::new(right - 30.0, (BAR_HEIGHT - 30.0) / 2.0),
+            Vec2::new(30.0, 30.0),
+        );
+        right -= 32.0;
         let id = egui::Id::new(("tab-action", kind));
         let response = ui.interact(rect, id, Sense::click());
         let hover = ui
@@ -4029,32 +4671,16 @@ fn paint_tab_bar(
             painter.rect_filled(
                 rect,
                 CornerRadius::same(8),
-                crate::theme::Theme::alpha(theme.surface_hover, (hover * 255.0) as u8),
+                Theme::alpha(theme.surface_hover, (hover * 255.0) as u8),
             );
         }
-        let fg = color_mix(theme.muted, theme.text, hover);
-        if with_labels {
-            let icon_rect = Rect::from_center_size(
-                Pos2::new(rect.left() + 20.0, rect.center().y),
-                Vec2::splat(15.0),
-            );
-            icons::paint(&painter, icon_rect, fg, icon);
-            painter.text(
-                Pos2::new(rect.left() + 42.0, rect.center().y),
-                Align2::LEFT_CENTER,
-                label,
-                FontId::proportional(12.5),
-                fg,
-            );
-        } else {
-            icons::paint(
-                &painter,
-                Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
-                fg,
-                icon,
-            );
-        }
-        let response = response.on_hover_text(tooltip);
+        icons::paint(
+            &painter,
+            Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
+            color_mix(theme.muted, theme.text, hover),
+            *icon,
+        );
+        let response = response.on_hover_text(*tip);
         if response.clicked() {
             match kind {
                 0 => actions.open_import = true,
@@ -4064,33 +4690,132 @@ fn paint_tab_bar(
             }
         }
     }
-    let controls_left = right - 2.0;
+    right -= 4.0;
+    painter.vline(
+        right,
+        egui::Rangef::new(12.0, BAR_HEIGHT - 12.0),
+        egui::Stroke::new(1.0_f32, theme.divider),
+    );
+    right -= 10.0;
 
-    // Brand: accent tile + wordmark while there is room for it.
+    // ---- the command pill (opens the palette) --------------------------------
+    let show_pill_text = width >= 1000.0;
+    if show_pill_text {
+        let label_g =
+            painter.layout_no_wrap("命令".to_string(), FontId::proportional(12.0), theme.muted);
+        let key_g = painter.layout_no_wrap(
+            "Ctrl+Shift+P".to_string(),
+            FontId::proportional(10.0),
+            theme.faint,
+        );
+        let pill_w = 10.0 + 13.0 + 6.0 + label_g.size().x + 8.0 + key_g.size().x + 10.0 + 10.0;
+        let pill = Rect::from_min_size(
+            Pos2::new(right - pill_w, (BAR_HEIGHT - 28.0) / 2.0),
+            Vec2::new(pill_w, 28.0),
+        );
+        right -= pill_w;
+        let id = egui::Id::new("palette-open");
+        let response = ui.interact(pill, id, Sense::click());
+        let hover = ui
+            .ctx()
+            .animate_bool_with_time(id.with("hover"), response.hovered(), 0.12);
+        painter.rect_filled(
+            pill,
+            CornerRadius::same(8),
+            color_mix(theme.surface, theme.surface_hover, hover),
+        );
+        painter.rect_stroke(
+            pill,
+            CornerRadius::same(8),
+            egui::Stroke::new(1.0_f32, color_mix(theme.border, theme.border_strong, hover)),
+            egui::StrokeKind::Inside,
+        );
+        icons::paint(
+            &painter,
+            Rect::from_center_size(
+                Pos2::new(pill.left() + 16.5, pill.center().y),
+                Vec2::splat(13.0),
+            ),
+            color_mix(theme.muted, theme.text, hover),
+            Icon::Search,
+        );
+        painter.text(
+            Pos2::new(pill.left() + 29.0, pill.center().y),
+            Align2::LEFT_CENTER,
+            "命令",
+            FontId::proportional(12.0),
+            color_mix(theme.muted, theme.text, hover),
+        );
+        painter.text(
+            Pos2::new(pill.right() - 10.0, pill.center().y),
+            Align2::RIGHT_CENTER,
+            "Ctrl+Shift+P",
+            FontId::proportional(10.0),
+            theme.faint,
+        );
+        let response = response.on_hover_text("命令面板 (Ctrl+Shift+P)");
+        if response.clicked() {
+            actions.open_palette = true;
+        }
+    } else {
+        let rect = Rect::from_min_size(
+            Pos2::new(right - 30.0, (BAR_HEIGHT - 30.0) / 2.0),
+            Vec2::new(30.0, 30.0),
+        );
+        right -= 32.0;
+        let id = egui::Id::new("palette-open");
+        let response = ui.interact(rect, id, Sense::click());
+        let hover = ui
+            .ctx()
+            .animate_bool_with_time(id.with("hover"), response.hovered(), 0.12);
+        if hover > 0.0 {
+            painter.rect_filled(
+                rect,
+                CornerRadius::same(8),
+                Theme::alpha(theme.surface_hover, (hover * 255.0) as u8),
+            );
+        }
+        icons::paint(
+            &painter,
+            Rect::from_center_size(rect.center(), Vec2::splat(15.0)),
+            color_mix(theme.muted, theme.text, hover),
+            Icon::Search,
+        );
+        if response.on_hover_text("命令面板 (Ctrl+Shift+P)").clicked() {
+            actions.open_palette = true;
+        }
+    }
+    let controls_left = right - 4.0;
+
+    // ---- brand ----------------------------------------------------------------
     let mut x;
-    if width >= 780.0 {
+    if width >= 860.0 {
         let logo = Rect::from_min_size(
-            Pos2::new(12.0, (BAR_HEIGHT - 24.0) / 2.0),
-            Vec2::splat(24.0),
+            Pos2::new(12.0, (BAR_HEIGHT - 22.0) / 2.0),
+            Vec2::splat(22.0),
         );
         icons::paint_logo(&painter, logo, theme.accent, theme.on_accent);
         let word = painter.text(
-            Pos2::new(logo.right() + 9.0, BAR_HEIGHT / 2.0),
+            Pos2::new(logo.right() + 8.0, BAR_HEIGHT / 2.0),
             Align2::LEFT_CENTER,
             "kubeterm",
-            FontId::proportional(13.0),
-            theme.muted,
+            FontId::proportional(13.5),
+            theme.text,
         );
-        x = word.right() + 16.0;
-        painter.vline(
-            x - 8.0,
-            egui::Rangef::new(14.0, BAR_HEIGHT - 14.0),
-            egui::Stroke::new(1.0_f32, theme.divider),
+        let ver = painter.text(
+            Pos2::new(word.right() + 5.0, BAR_HEIGHT / 2.0 + 1.0),
+            Align2::LEFT_CENTER,
+            env!("CARGO_PKG_VERSION"),
+            FontId::proportional(9.5),
+            theme.faint,
         );
+        x = ver.right() + 20.0;
     } else {
         x = 8.0;
     }
+    let tabs_start = x;
 
+    // ---- tabs -----------------------------------------------------------------
     let text_font = FontId::proportional(13.0);
     let ns_font = FontId::proportional(11.5);
     let tab_top = 8.0;
@@ -4128,8 +4853,20 @@ fn paint_tab_bar(
         );
         if is_active {
             painter.rect_filled(rect, tab_radius, theme.tab_active);
-            // top colour rule in the connection's colour (falls back to accent)
             let rule = chip.color.unwrap_or(theme.accent);
+            // a faint colour wash under the rule gives the active tab some depth
+            let glow_rect = Rect::from_min_size(
+                Pos2::new(rect.left() + 8.0, rect.top() + 2.5),
+                Vec2::new((rect.width() - 16.0).max(0.0), 18.0),
+            );
+            gradient_quad(
+                &painter,
+                glow_rect,
+                Theme::alpha(rule, 30),
+                Theme::alpha(rule, 30),
+                egui::Color32::TRANSPARENT,
+                egui::Color32::TRANSPARENT,
+            );
             let rule_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 2.5));
             painter.rect_filled(rule_rect, tab_radius, rule);
         } else if hover > 0.0 {
@@ -4262,6 +4999,31 @@ fn paint_tab_bar(
     let plus_response = plus_response.on_hover_text("新建标签 (Ctrl+Shift+T)");
     if plus_response.clicked() {
         actions.open_new_tab = true;
+    }
+
+    // ---- window drag zones ----------------------------------------------------
+    let brand_drag = Rect::from_min_size(
+        Pos2::new(0.0, 0.0),
+        Vec2::new((tabs_start - 6.0).max(0.0), BAR_HEIGHT),
+    );
+    let gap_drag = Rect::from_min_max(
+        Pos2::new(plus.right() + 6.0, 0.0),
+        Pos2::new(controls_left - 4.0, BAR_HEIGHT),
+    );
+    for (i, zone) in [brand_drag, gap_drag].iter().enumerate() {
+        if zone.width() > 8.0 {
+            let response = ui.interact(
+                *zone,
+                egui::Id::new(("caption-drag", i)),
+                Sense::click_and_drag(),
+            );
+            if response.double_clicked() {
+                actions.window_maximize = true;
+            }
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                actions.window_drag = true;
+            }
+        }
     }
 
     actions
@@ -4789,7 +5551,7 @@ demo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d  
                 egui::Area::new(egui::Id::new("tab-bar"))
                     .fixed_pos(egui::pos2(0.0, 0.0))
                     .show(ui.ctx(), |ui| {
-                        paint_tab_bar(ui, &chips(), 1, theme);
+                        paint_tab_bar(ui, &chips(), 1, theme, false);
                     });
                 egui::Area::new(egui::Id::new(("pane-status", 1)))
                     .fixed_pos(info.pos)
@@ -4910,7 +5672,7 @@ demo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d  
                 egui::Area::new(egui::Id::new("tab-bar"))
                     .fixed_pos(egui::pos2(0.0, 0.0))
                     .show(ui.ctx(), |ui| {
-                        paint_tab_bar(ui, &chips(), 0, theme);
+                        paint_tab_bar(ui, &chips(), 0, theme, false);
                     });
                 for index in 0..2 {
                     let mut info = status(index, index == 0, 2);
@@ -5023,6 +5785,23 @@ demo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d  
             mock_terminal(&light, w, h - BAR_HEIGHT as usize - STATUS_HEIGHT as usize);
         let light_scene = render_frame(&light, w, h, &light_canvas, |_| {});
         write_ppm("10-main-light.ppm", w, h, &light_scene);
+
+        let connections_pal = mock_connections();
+        let mut palette_state = PaletteState::new();
+        let palette_scene = render_frame(&theme, w, h, &canvas, |ctx| {
+            let _ = palette_ui(ctx, &mut palette_state, &chips(), &connections_pal, &theme);
+        });
+        write_ppm("12-palette.ppm", w, h, &palette_scene);
+
+        let mut palette_search = PaletteState {
+            query: "分屏".into(),
+            selected: 0,
+            focus_pending: false,
+        };
+        let palette_search_scene = render_frame(&theme, w, h, &canvas, |ctx| {
+            let _ = palette_ui(ctx, &mut palette_search, &chips(), &connections_pal, &theme);
+        });
+        write_ppm("13-palette-search.ppm", w, h, &palette_search_scene);
 
         let icon = icons::app_icon_rgba(&theme, 128);
         let mut data = b"P6\n128 128\n255\n".to_vec();

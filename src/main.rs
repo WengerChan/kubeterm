@@ -95,7 +95,15 @@ impl App {
         // window off-screen.
         let mut attributes = Window::default_attributes()
             .with_title("kubeterm")
+            .with_decorations(false)
             .with_inner_size(LogicalSize::new(DEFAULT_WINDOW.0, DEFAULT_WINDOW.1));
+        // The title bar is drawn inside the client area; ask DWM for a drop
+        // shadow so the borderless window still reads as a window.
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attributes = attributes.with_undecorated_shadow(true);
+        }
         if let Some((width, height)) = size {
             attributes =
                 attributes.with_inner_size(PhysicalSize::new(width.max(320), height.max(200)));
@@ -173,7 +181,12 @@ impl App {
         })
     }
 
-    fn handle_action(&mut self, window_id: WindowId, action: WindowAction) {
+    fn handle_action(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        action: WindowAction,
+    ) {
         match action {
             WindowAction::StartDrag {
                 tab_id,
@@ -215,6 +228,14 @@ impl App {
                     win.window.set_cursor(CursorIcon::Grabbing);
                     win.window.request_redraw();
                 }
+            }
+            WindowAction::StartWindowDrag => {
+                if let Some(win) = self.windows.get(&window_id) {
+                    let _ = win.window.drag_window();
+                }
+            }
+            WindowAction::Close => {
+                self.close_window(event_loop, window_id);
             }
         }
     }
@@ -498,7 +519,7 @@ impl ApplicationHandler<InstanceMessage> for App {
                     .get_mut(&window_id)
                     .and_then(|win| win.paint(ghost));
                 if let Some(action) = action {
-                    self.handle_action(window_id, action);
+                    self.handle_action(event_loop, window_id, action);
                 }
                 if let Some(win) = self.windows.get(&window_id) {
                     if Instant::now() >= win.next_frame {
