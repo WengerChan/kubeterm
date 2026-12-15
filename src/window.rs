@@ -1471,6 +1471,7 @@ impl WindowState {
         let mut settings_download: Option<String> = None;
         let mut settings_set_default: Option<String> = None;
         let mut settings_save_config = false;
+        let mut settings_close = false;
         let mut new_tab_choice: Option<Option<usize>> = None;
         let connections = config::load_connections();
         let mut log_dialog = self.logs.take();
@@ -1787,6 +1788,9 @@ impl WindowState {
                         if ui.button("保存配置").clicked() {
                             settings_save_config = true;
                         }
+                        if ui.button("关闭").clicked() {
+                            settings_close = true;
+                        }
                     });
             }
             if let Some(ghost) = ghost.as_ref() {
@@ -1985,6 +1989,10 @@ impl WindowState {
                     }
                 }
             }
+            urgent = true;
+        }
+        if settings_close {
+            self.settings = None;
             urgent = true;
         }
         if log_cancel {

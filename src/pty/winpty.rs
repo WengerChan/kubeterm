@@ -153,6 +153,35 @@ pub struct WinPty {
     rows: i32,
 }
 
+/// Quotes one argument the way `CommandLineToArgvW` / MSVC CRT parses it back.
+fn quote_arg(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..backslashes * 2 + 1 {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..backslashes * 2 {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
 impl WinPty {
     pub fn spawn(
         dll_path: &str,
@@ -176,9 +205,15 @@ impl WinPty {
             return Err(winpty_error(&api, err, "winpty_open"));
         }
 
-        let command_line = std::iter::once(format!("\"{program}\""))
-            .chain(args.iter().map(|arg| format!(" {arg}")))
-            .collect::<String>();
+        // Every argument must be quoted with the Windows command-line rules: the
+        // log follower passes a whole shell script (with spaces and quotes) after
+        // `sh -c`, and an unquoted script was split into many argv entries so the
+        // shell exited before printing anything.
+        let mut command_line = quote_arg(program);
+        for arg in args {
+            command_line.push(' ');
+            command_line.push_str(&quote_arg(arg));
+        }
         let env_block = environment_block(env);
         let spawn_config = unsafe {
             (api.spawn_config_new)(
@@ -411,3 +446,16 @@ fn environment_block(overrides: &[(String, String)]) -> Vec<u16> {
 
 // Silence "field is never read" for the fields the session does not query yet.
 const _: fn(&WinPty) -> (i32, i32) = |pty| (pty.cols, pty.rows);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments_with_spaces_and_quotes_are_quoted() {
+        assert_eq!(quote_arg("sh"), "\"sh\"");
+        assert_eq!(quote_arg("a b"), "\"a b\"");
+        assert_eq!(quote_arg("say \"hi\""), "\"say \\\"hi\\\"\"");
+        assert_eq!(quote_arg("C:\\a b\\"), "\"C:\\a b\\\\\"");
+    }
+}
