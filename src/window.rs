@@ -1628,6 +1628,15 @@ impl WindowState {
         let active = self.active;
         let content = self.content_rect();
         let gap = self.splitter_px();
+        if let Some((x, y)) = self.cursor {
+            let point = Point {
+                x: x.round() as i32,
+                y: y.round() as i32,
+            };
+            if !content.contains(point) {
+                return;
+            }
+        }
         let Some(tab) = self.tabs.get(active) else {
             return;
         };
@@ -6391,6 +6400,26 @@ demo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d  
             data.extend_from_slice(&[p[2], p[1], p[0]]);
         }
         std::fs::write(dir.join(name), data).unwrap();
+    }
+
+    #[test]
+    fn palette_filter_finds_commands_by_title_and_subtitle() {
+        let theme = Theme::from_scheme(&crate::schemes::by_id("tokyo-night").unwrap());
+        let entries = palette_entries(&chips(), &mock_connections(), &theme);
+        let hits = |q: &str| -> Vec<String> {
+            entries
+                .iter()
+                .filter(|e| {
+                    e.title.to_lowercase().contains(q)
+                        || e.subtitle.to_lowercase().contains(q)
+                        || e.group.to_lowercase().contains(q)
+                })
+                .map(|e| e.title.clone())
+                .collect()
+        };
+        assert!(hits("kube").iter().any(|t| t == "导入 kubeconfig"));
+        assert!(hits("分屏").len() >= 2);
+        assert!(hits("zzzz-nothing").is_empty());
     }
 
     #[test]
