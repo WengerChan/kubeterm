@@ -4,7 +4,7 @@
 
 ## 当前状态
 
-设计已确认，实现尚未开始。可行性验证（spike）正在进行：
+产品骨架已可运行；多窗口与 Chrome 式拖标签已实现（命中判定有单测，Windows 上实际拖拽待 Server 2016 实测）。可行性验证（spike）全部通过：
 
 | | 检查 | 状态 |
 |---|---|---|
@@ -19,7 +19,10 @@
 ```
 docs/design.md            设计基线（决策、架构、机制、风险）
 src/                      产品骨架
-  main.rs                 窗口循环（winit + egui-winit + softbuffer）与输入
+  main.rs                 事件循环（winit + egui-winit + softbuffer）、多窗口与拖标签编排
+  window.rs               单个窗口：tab 列表、UI、canvas、对话、输入
+  drag.rs                 拖标签命中判定（纯函数 + 单测）
+  pointer.rs              Windows 全局光标/按键轮询（跨窗口拖拽）
   canvas.rs               终端画布（fontdue 字形缓存，网格自己画）
   term.rs                 终端模型（alacritty_terminal 包一层）
   pty/mod.rs, pty/winpty.rs  PTY 接缝 + Windows 后端（2016 必须走 winpty）
@@ -54,7 +57,7 @@ cargo run  --bin term-probe
 ## 测试
 
 - CI：`probe`（探针 P2）、`checks`（fmt + 测试）、`product`（构建 + `--smoke` + 绿包）。
-- 本机：`cargo test`（配置/日志/调色板，16 个测试，不需要 Windows）。
+- 本机：`cargo test`（配置/日志/调色板/拖拽命中，30 个测试，不需要 Windows）。
 - 服务器：`kubeterm.exe --smoke` 验证 winpty + BusyBox + 终端模型的产品路径；GUI 要在 RDP 会话里看。
 
 ## 在 Server 2016 上验证过（2026-12-15）
@@ -64,7 +67,7 @@ cargo run  --bin term-probe
 - 集群 tab：`demo · kube-system`，`echo $KUBECONFIG` 得到派生文件，`cat` 出来 `current-context: demo-ctx`、`namespace: kube-system` 已生效、相对证书路径保留。
 - 截图在测试时由 RDP 会话里抓取（`%TEMP%\shot.png`）。
 
-还没做的：多窗口与 Chrome 式拖标签、分屏、选中/复制、滚动条、日志面板的 pod 选择、会话状态栏、内嵌 CJK 等宽字体。
+还没做的：分屏、选中/复制、滚动条、日志面板的 pod 选择、会话状态栏、内嵌 CJK 等宽字体；多窗口拖标签已实现，尚待在 Server 2016 RDP 上实测。
 
 ## 关键约束
 

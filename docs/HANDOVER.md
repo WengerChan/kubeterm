@@ -16,7 +16,8 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程单主窗
 | P2 winpty 真 TTY | ✅ 在 Server 2016 build 14393 上通过（含 session 0） |
 | P3 渲染性能 | ✅ 通过：CPU 光栅 + 终端画布，60fps 刷屏 CPU 43% |
 | 产品骨架 | ✅ 可运行：pty / term / config / session / canvas / window loop / logs / dialogs |
-| 单元测试 | 20 个（config、logs、term、canvas 调色板），`cargo test` 不需要 Windows |
+| 多窗口 + Chrome 式拖标签 | ✅ 已实现：拖到别的窗口标签栏 = 合并，拖出所有窗口 = 在该处新建窗口并聚焦，拖回原窗口 = 不动；标签拖动中跟着光标显示幽灵标签。`cargo test` 本机 30 个测试通过，Windows 目标 `cargo check` 通过；**还需在 Server 2016 RDP 里实测拖拽** |
+| 单元测试 | 30 个（config、logs、term、canvas 调色板、拖拽命中判定、活动标签下标），`cargo test` 不需要 Windows |
 | CI | `probe` / `checks` / `product` 三个 job，全绿；`product-bin` 分支发布 `kubeterm.exe` 和 `kubeterm.zip` |
 
 ## 在 Server 2016 上验证过的（2026-12-15）
@@ -29,6 +30,9 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程单主窗
 ## 已修过的坑（避免重踩）
 
 - 渲染必须走 `grid.display_iter()`；直接 `grid[Line(i)]` 忽略 scroll 偏移。
+- 多窗口：winit 的鼠标事件按窗口分发，拖到别的窗口/窗口外后源窗口收不到释放；Windows 上在 `about_to_wait` 里轮询 `GetCursorPos` + `GetAsyncKeyState`（`src/pointer.rs`），跨窗口松手不会丢。跨窗口放下后源窗口 egui 没见到 release，下一帧要补一个 `Event::PointerGone`。
+- 多窗口性能：pty 轮询（`pump`）从 `paint` 里拆出来，放在 `about_to_wait` 的 16ms 轮询里；只有活跃终端有新输出才请求重绘，否则每个窗口都会以 60fps 空转。
+- 标签命中判定是纯函数（`src/drag.rs` 的 `hit_test`）：窗口客户区矩形按物理像素、标签栏高度按各窗口 DPI 计算，最近聚焦/新建的窗口在顶层接收重叠落点。
 - 排版按列不按字符（宽字符 2 列）。
 - winpty：读管道到 EOF 会永久挂起（轮询 `PeekNamedPipe`）；子进程打印完立刻退出时最后一帧不冲（探针里停 1 秒）；环境块是替换不是合并（必须继承父进程环境）；默认 MSVC 构建缺 `vcruntime140.dll` → 必须 `+crt-static`。
 - WinRM：`cmd.exe` 8191 字符限制（PSRP 传大文件）；Server 2016 的 PowerShell 默认不启用 TLS 1.2（下载 GitHub/dl.k8s.io 要显式设）。
@@ -43,7 +47,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程单主窗
 **构建/测试**
 
 ```sh
-cargo test                 # 20 个单测（macOS 也能跑）
+cargo test                 # 30 个单测（macOS 也能跑）
 cargo check --target x86_64-pc-windows-msvc   # 类型检查 Windows 后端
 ```
 
@@ -73,23 +77,25 @@ kubeconfig.yaml   集群 kubeconfig
 
 会话启动时在旁边派生 `.session-<pid>.yaml`（钉住 context/namespace），原文件不动。
 
-**服务器测试方式**（没有桌面时）：`kubeterm.exe --smoke`；要看 GUI 时用 RDP 会话里带 `/it` 的计划任务跑，截图用会话内的 PowerShell `CopyFromScreen`，再通过 WinRM 读回。测试服务器和凭据在会话里给过，已按要求清理；下次测试前请确认 IP/密码是否仍有效。
+**服务器测试方式**（没有桌面时）：`kubeterm.exe --smoke`；要看 GUI 时用 RDP 会话里带 `/it` 的计划任务跑，截图用会话内的 PowerShell `CopyFromScreen`，再通过 WinRM 读回。
+
+**测试服务器（2026-12-15 提供，阿里云 Windows Server 2016）**：IP/用户/密码不在仓库里，放在仓库根目录的 `.windowserver2016`（已在 `.gitignore` 忽略，不提交）。可直接用于 `--smoke`（WinRM）和 RDP 里的 GUI/拖标签实测。测试完成后建议改密或删除该文件。
 
 **CI 读取**：仓库私有；本地曾用只读细粒度 token 读 Actions/artifact（文件 `.kubeterm-ci-token`，已 gitignore，**已清理**）。若需要，再生成一个 `Actions: read` 的短期限 token 即可；产出可直接用 `git fetch origin product-bin` 取，不需要 token。
 
 ## 还没做（下一步候选）
 
-1. 多窗口 + Chrome 式拖标签（现在单窗口多 tab；拖拽命中判定要自己做）
-2. 分屏 pane（现在一个 tab 一个 pane）
-3. 选中 / 复制粘贴 / 滚动条
-4. 日志面板的 pod 选择器（现在是输入框 + selector 解析；解析只在单测验过）
-5. 会话状态栏（连接 · context · namespace · kubectl 版本）与 tab 颜色条（D16 只做了标题）
-6. 内嵌 CJK 等宽字体（当前终端 CJK 走系统字体回退）
-7. 真实集群上的 `kubectl exec -it` / vim 交互、resize 重绘
+1. 分屏 pane（现在一个 tab 一个 pane）
+2. 选中 / 复制粘贴 / 滚动条
+3. 日志面板的 pod 选择器（现在是输入框 + selector 解析；解析只在单测验过）
+4. 会话状态栏（连接 · context · namespace · kubectl 版本）与 tab 颜色条（D16 只做了标题）
+5. 内嵌 CJK 等宽字体（当前终端 CJK 走系统字体回退）
+6. 真实集群上的 `kubectl exec -it` / vim 交互、resize 重绘
+7. **多窗口拖标签的 Server 2016 RDP 实测**（`src/drag.rs`、`src/pointer.rs`、`src/window.rs`；尤其是跨窗口松手、不同 DPI 的窗口、拖出最后一个标签后源窗口关闭）
 8. 自动更新、签名、安装包（v1 暂不做）
 
 ## 不在本仓库里 / 需要留意
 
-- 测试服务器的明文密码、WinRM 安全组规则、GitHub token 都应撤销；仓库里不含它们。
+- 测试服务器的明文密码在本地 `.windowserver2016`（已被 gitignore），WinRM 安全组规则用完应撤销/改密；GitHub token 不在仓库里。
 - `target/`、`.cargo/`、`.rustup/` 不进 git。
 - 许可证：winpty（MIT）、BusyBox（GPLv2）、egui_software_backend（MIT/Apache-2.0）；softwin 的窗口胶水是 AGPL，**不要**引入。

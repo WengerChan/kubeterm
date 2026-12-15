@@ -150,6 +150,8 @@ egui 的 viewport 可以开多个 OS 窗口，但没有跨窗口拖放：
 
 v1 先把"拖出窗口 = 新窗口"做可靠，"精确落进另一个窗口的 tab 条"作为增强。
 
+**实现（2026-12-15）**：两条都做了。`src/drag.rs` 的 `hit_test` 是纯函数（窗口客户区、按 DPI 缩放的标签栏高度、自下而上的窗口顺序）：拖到别的窗口标签栏 → 合并并聚焦目标窗口；拖到所有窗口外 → 在指针处新建窗口；落在窗口主体或原窗口 → 不动。`src/pointer.rs` 在 Windows 上轮询 `GetCursorPos`/`GetAsyncKeyState`，因此拖出窗口或窗口外松手不会丢；`src/window.rs` 每个窗口独立 egui/canvas/tab 列表，`src/main.rs` 负责在窗口间移动 `Session` 和关闭空窗口。窗口空转不再按 60fps 重绘：pty 轮询在 `about_to_wait`，有新输出才请求重绘。
+
 ### 7.5 配置目录
 
 ```
@@ -200,3 +202,4 @@ kubeconfig 的导入交互（粘贴 / 选文件）、日志过滤与高亮、命
 
 - 2026-12-14：初版。设计与 spike 范围由一轮 grilling 定稿。
 - 2026-12-15：P3 通过（CPU 光栅 + 终端画布，60fps 刷屏 CPU 43%）；产品骨架落地（pty/term/config/session/canvas/window loop），CI 打出绿色 zip；D20、D21 补充。
+- 2026-12-15（续）：多窗口 + 拖标签实现（`src/window.rs`、`src/drag.rs`、`src/pointer.rs`）；拖拽命中判定 7 个单测 + 活动标签 3 个单测，共 30 个测试；Windows 目标 `cargo check` 通过，Server 2016 实测待做。
