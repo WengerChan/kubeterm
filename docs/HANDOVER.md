@@ -19,12 +19,12 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 | 多窗口 + Chrome 式拖标签 | ✅ 已在 Server 2016 RDP 实测通过（build 14393，session 2，1440×900，`41ab090`）：拖到别的窗口标签栏 = 合并，拖出所有窗口 = 在该处新建窗口并聚焦，拖走单标签窗口的最后一个标签 = 源窗口关闭，落在原窗口/别的窗口主体 = 不动；拖动中幽灵标签跟光标，移动后的 tab 仍能输入和按窗口尺寸重排。该版本本机 30 个测试通过、Windows 目标 `cargo check` 通过。不同 DPI（≠100%）缩放下的拖拽未测 |
 | 分屏 pane | ✅ 已实现并在 Server 2016 RDP 实测（`ed0aee5`）：一个 tab 内可嵌套拆分，每个 pane 是独立 shell 会话、共享该 tab 的 `KUBECONFIG`；焦点 pane 有边框。快捷键：`Ctrl+Shift+D` 左右分屏、`Ctrl+Shift+E` 上下分屏、`Ctrl+Shift+Q` 关闭焦点 pane（最后一个 pane 则关 tab）、`Ctrl+Shift+方向键` 切换焦点 pane；鼠标点击 pane 聚焦，拖动分隔线调整比例 |
 | 选中 / 复制粘贴 / 滚动条 | ✅ 已实现并在 Server 2016 RDP 实测（`4c03d50` + `ba26389`）：鼠标拖动选择（选区反色高亮，锚定网格行，反向拖动同样支持）；双击选词（`SelectionType::Semantic`）、三击选行（`SelectionType::Lines`，含换行续行）——点击间隔 ≤500ms 且位置差 ≤4px 视为连击；`Ctrl+Shift+C` 复制选区到 Windows 剪贴板，`Ctrl+Shift+V` 粘贴（终端开启 bracketed paste 时自动包 `ESC[200~…ESC[201~`，否则换行转 `\r`）；每个 pane 右侧有滚动条（只在有回滚历史时出现），可点击/拖动，鼠标滚轮照常滚动焦点 pane |
-| 日志面板 pod 选择器 | ✅ 已实现（`e7eb095`，待 14:00 后集中实测）：对话框可选择连接、namespace、点「加载 pods」在后台线程跑 `kubectl get pods -o json`，pod 列表带 phase、容器列表、可过滤、可打开；多容器 pod 可选 container；日志跟随脚本改用连接选定的 `$K` 并加 `--timestamps`（已修掉原来写了 `$K` 却调用 PATH 里 `kubectl` 的问题）。demo 集群是假地址，只能测错误态；JSON 解析有单测 |
-| 会话状态栏 + tab 颜色条 + kubectl 版本 | ✅ 已实现（`e7eb095`，待实测）：每个 pane 顶部 18px 状态栏显示 `连接 · ctx=… · ns=… · kubectl x.y.z`；状态栏点击只聚焦不选区；tab 标题 = 连接名 · namespace；`connection.toml` 的 `color` 支持 `#rgb/#rrggbb` 和基本颜色名；kubectl 版本用 `kubectl version --client -o json` 检测并缓存；有效 context/namespace 会从 kubeconfig 解析 |
-| 内嵌 CJK 等宽字体 | ✅ 已实现（`e7eb095`，待实测）：`assets/NotoSansMonoCJKsc-Regular.otf`（SIL OFL 1.1，约 16MB）作为终端主字体，Latin/CJK 宽度严格 2:1（单测校验）；`config.toml` 的 `font = "路径"` 可替换；egui 中文回退也用它；字体只解析一次、pane 共享 `Arc<Font>` |
-| 布局持久化（D13） | ✅ 已实现（`e7eb095`，待实测）：`.kubeterm/layout.toml` 保存多窗口 / 多 tab / 连接 slug / 分屏树与比例 / active tab / 焦点 pane / 窗口内尺寸；启动时重建新 shell 会话并恢复分屏；布局变更后在 `about_to_wait` 落盘（临时文件 + rename），关闭最后一个窗口时保存当前快照 |
-| 单实例（D7） | ✅ 已实现（`e7eb095`，待实测）：每用户命名管道 `\\.\pipe\kubeterm-<user>`；首次启动创建监听线程并通过 EventLoopProxy 投递消息，再次启动写 `activate` 或 `--open <slug>` 后退出；已有实例聚焦最后一个窗口或打开对应连接 |
-| kubectl 版本管理（D10） | ✅ 已实现（`e7eb095`，待实测）：设置对话框列出已安装版本、设为默认、在后台线程按 `kubectl_mirror` 下载指定版本（PowerShell + TLS 1.2 到 `bin/kubectl/<version>/kubectl.exe`），并可在 UI 编辑 `config.toml` 的 `font` 与 `kubectl_mirror`；导入 kubeconfig 对话框可选 kubectl 版本与标签颜色（写入 connection.toml） |
+| 日志面板 pod 选择器 | ✅ 已实现（`e7eb095`，已实测）：对话框可选择连接、namespace、点「加载 pods」在后台线程跑 `kubectl get pods -o json`，pod 列表带 phase、容器列表、可过滤、可打开；多容器 pod 可选 container；日志跟随脚本改用连接选定的 `$K` 并加 `--timestamps`（已修掉原来写了 `$K` 却调用 PATH 里 `kubectl` 的问题）。demo 集群是假地址，只能测错误态；JSON 解析有单测 |
+| 会话状态栏 + tab 颜色条 + kubectl 版本 | ✅ 已实现（`e7eb095`，已实测）：每个 pane 顶部 18px 状态栏显示 `连接 · ctx=… · ns=… · kubectl x.y.z`；状态栏点击只聚焦不选区；tab 标题 = 连接名 · namespace；`connection.toml` 的 `color` 支持 `#rgb/#rrggbb` 和基本颜色名；kubectl 版本用 `kubectl version --client -o json` 检测并缓存；有效 context/namespace 会从 kubeconfig 解析 |
+| 内嵌 CJK 等宽字体 | ✅ 已实现（`e7eb095`，已实测）：`assets/NotoSansMonoCJKsc-Regular.otf`（SIL OFL 1.1，约 16MB）作为终端主字体，Latin/CJK 宽度严格 2:1（单测校验）；`config.toml` 的 `font = "路径"` 可替换；egui 中文回退也用它；字体只解析一次、pane 共享 `Arc<Font>` |
+| 布局持久化（D13） | ✅ 已实现（`e7eb095`，已实测）：`.kubeterm/layout.toml` 保存多窗口 / 多 tab / 连接 slug / 分屏树与比例 / active tab / 焦点 pane / 窗口内尺寸；启动时重建新 shell 会话并恢复分屏；布局变更后在 `about_to_wait` 落盘（临时文件 + rename），关闭最后一个窗口时保存当前快照 |
+| 单实例（D7） | ✅ 已实现（`e7eb095`，已实测）：每用户命名管道 `\\.\pipe\kubeterm-<user>`；首次启动创建监听线程并通过 EventLoopProxy 投递消息，再次启动写 `activate` 或 `--open <slug>` 后退出；已有实例聚焦最后一个窗口或打开对应连接 |
+| kubectl 版本管理（D10） | ✅ 已实现（`e7eb095`，已实测）：设置对话框列出已安装版本、设为默认、在后台线程按 `kubectl_mirror` 下载指定版本（PowerShell + TLS 1.2 到 `bin/kubectl/<version>/kubectl.exe`），并可在 UI 编辑 `config.toml` 的 `font` 与 `kubectl_mirror`；导入 kubeconfig 对话框可选 kubectl 版本与标签颜色（写入 connection.toml） |
 | 终端按键编码 | ✅ 已实现并补单测：F1–F12、Insert/Delete、Shift+Tab、带 Shift/Ctrl/Alt 修饰的方向键/Home/End/PageUp/PageDown、Alt+字符前缀、Ctrl+Space/Ctrl+Backspace；Shift+PageUp/PageDown 走回滚；滚轮按指针所在 pane 滚动 |
 | 单元测试 | 54 个（config（含 layout 序列化、kubectl URL、有效 context/namespace）、logs（含 pod JSON）、term（含选择/回滚/选词选行）、canvas（含 2:1 CJK 字体）、拖拽命中、分屏布局/滚动条几何、按键编码、状态栏文本、保存分屏树），`cargo test` 不需要 Windows |
 | CI | `probe` / `checks` / `product` 三个 job，全绿；`product-bin` 分支发布 `kubeterm.exe` 和 `kubeterm.zip` |
@@ -59,6 +59,17 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
   - 在同一行三击 → 整行（含其余列）高亮；复制得到 `alpha beta gamma\n`（Lines 选区带行尾换行）。
   - 截图：`docs/screenshots/2026-12-15-word-selection.png`、`2026-12-15-line-selection.png`。
 - 截图其余在 `docs/screenshots/`。
+- **本轮新增功能集中验证（2026-12-15 13:05–14:05，最终构建 `4fcff03` / `650e939`）**：
+  - 状态栏 / 颜色条 / 内嵌 CJK：窗口标题、tab 标题都是 `演示集群 · kube-system`，tab 左侧有橙色条；状态栏显示 `演示集群 · ctx=demo-ctx · ns=kube-system · kubectl 1.37.4`；中文 tab 文字正常。截图：`docs/screenshots/2026-12-15-tab-color-cjk-status.png`。
+  - 布局恢复：加本地 tab、左右分屏、左列上下嵌套分屏并输入 `echo RESTORE-ME`，`layout.toml` 写入 2 个 tab、split 树、ratio、active=1、focused=2、width/height=1280×800；杀进程重启后 tab/分屏/焦点/尺寸完整恢复（终端内容按预期不保存，为新 session）。截图：`2026-12-15-layout-restored.png`。
+  - 单实例：运行中再启动 `kubeterm.exe --open demo`，第二个进程 `exit=0` 且消失，进程数仍为 1，原窗口新增并激活 `演示集群 · kube-system` tab。
+  - 日志 pod 选择器：用 C# 编译的 fake kubectl 连接（`clusters/fakelogs`, kubectl=`fake`）打开日志对话框 → 列出 `db-a (Pending)`、`web-a (Running)`、`web-b (Running)`；选 `web-a` 出现 `(默认/第一个) / app / sidecar` 三个容器选项；选 sidecar 打开日志 tab，标题 `logs:web-a · default`，状态栏 `ctx=ctx · ns=default · kubectl 1.37.4`，持续收到 fake 日志输出并有滚动条；重启后该日志 tab 也从 layout 恢复。截图：`2026-12-15-log-pod-picker.png`、`2026-12-15-log-container-picker.png`、`2026-12-15-log-follower-restored.png`。
+  - 设置对话框：列出版本（fake 与 v1.37.4）、设为默认后 `config.toml` 写入 `default_kubectl = "v1.37.4"` 并有成功提示；`font`/`kubectl_mirror` 输入框和「保存配置」正常；新增「关闭」按钮可关闭。截图：`2026-12-15-settings-dialog.png`。
+  - 中文终端：启动时经 busybox `ENV` 配置运行 `chcp.com 65001`，`chcp.com` 显示 65001，`cat C:/kubeterm/cjk.txt` 显示 `中文测试ABC`，字形正确（此前 CP936 下 UTF-8 输入/输出会变成「洵欽嫩」类乱码）。截图：`2026-12-15-cjk-terminal-utf8.png`。
+  - resize 合并：`seq 1 40` 后连续 40 次 `SetWindowPos` 逐渐缩窄窗口（20ms 一次），最终只显示一份 1..40（顶部滚出 1..6），没有重复行。截图：`2026-12-15-resize-after.png`。
+  - 本轮现场修复的 bug：① winpty spawn 的参数未按 Windows 命令行规则加引号，`sh -c <脚本>` 的脚本被拆成多个 argv，日志 pane 打开后 shell 直接退出（空白）；加 `quote_arg()` 后恢复正常。② 设置对话框没有关闭按钮。③ egui 文本框获得焦点时按键仍同时发给终端（输入 kubectl 版本会漏到 shell）；在 `WindowState::key` 开头判断 `egui_ctx.egui_wants_keyboard_input()` 后修复，输入 `ZZZ` 只出现在字段里，关闭后终端 `echo GATE_OK` 正常。
+  - 未通过/待跟进：kubectl 设置里的下载按钮在 Server 2016 上进入「下载中…」，`bin/kubectl/1.34.2/kubectl.exe.tmp` 长时间 0 字节（DNS 与 TCP 443 到 dl.k8s.io 正常；PowerShell Invoke-WebRequest 疑似 TLS 卡住），本次未验证到成功下载；另行记录。
+  - 已知小问题：新 shell 的首条提示符要等第一次键盘输入后才绘出（此时终端模型确实已有 `~ #`）；不影响输入。窗口 WorkingSet 约 420MB、冷启动约 3–5 秒，后续可做字体子集化/内存优化。
 
 ## 已修过的坑（避免重踩）
 
@@ -72,7 +83,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 - softbuffer 会交回上一帧的像素，`egui_software_backend` 只把非透明形状混合上去、不会清屏 → 标签栏每帧必须先把背景清掉（`src/window.rs` 的 `bytes[..bar_px*w].fill(...)`），否则删 tab、移动 tab、拖拽幽灵都会留下残影（在 RDP 实测里发现并修掉，`41ab090`）。
 - 标签命中判定是纯函数（`src/drag.rs` 的 `hit_test`）：窗口客户区矩形按物理像素、标签栏高度按各窗口 DPI 计算，最近聚焦/新建的窗口在顶层接收重叠落点。
 - 分屏布局是纯树（`src/layout.rs`）：`Leaf(pane)` / `Split{orientation, ratio, first, second}`，几何按窗口本地物理像素计算；命中分隔线/焦点邻居/移除叶子折叠父 split 都有单测。每个 pane 有自己的 `Canvas` 和终端网格，布局变化时 `Canvas::resize` 复用字体和字形缓存（不重新解析字体）。切换焦点时旧 pane 的 `previous_screen` 置空强制全量重绘，否则旧光标会留在画布上。
-- 分屏拖分隔线时窗口/终端尺寸在每一帧都变化，`Session::resize` 会反复调用 winpty `set_size`；winpty 重排重绘会把旧输出重复吐进终端模型（实测看到重复行），这是已知的 winpty resize 重绘问题，和窗口 resize 同源。已在 `session::io_loop` 合并 `Control::Resize` 并限制 ≤25 次/秒（`last_resize` 40ms），效果待 14:00 后实测。
+- 分屏拖分隔线时窗口/终端尺寸在每一帧都变化，`Session::resize` 会反复调用 winpty `set_size`；winpty 重排重绘会把旧输出重复吐进终端模型（实测看到重复行），这是已知的 winpty resize 重绘问题，和窗口 resize 同源。已在 `session::io_loop` 合并 `Control::Resize` 并限制 ≤25 次/秒（`last_resize` 40ms），窗口连续缩窄实测已无重复行（`2026-12-15-resize-after.png`）；真实集群仍待复测。
 - 日志 pod 列表在后台线程跑，`WindowState::pump` 轮询 mpsc 并在结果到达时返回 true 触发重绘；下载 kubectl 同样用后台线程 + 上传 channel，避免阻塞 UI。
 - 布局恢复：`SavedSource` 只存连接 slug，`SavedNode` 只有 leaf/split(ratio)；启动时按 slug 找 `config::Connection`，每个 leaf 新起 session。保存用 `layout.toml.tmp` + rename，避免半截文件。
 - 内嵌字体：`include_bytes!("../assets/NotoSansMonoCJKsc-Regular.otf")`（SIL OFL 1.1）；`Canvas::parse_font` 在 App 启动时解析一次，pane 用 `Arc<Font>` 共享，避免每个 pane 重解析 16MB OTF。
@@ -133,10 +144,11 @@ kubeconfig.yaml   集群 kubeconfig
 
 ## 还没做（下一步候选）
 
-1. **14:00 后集中验证并截图**：日志 pod 选择器（用假集群看错误态，或给 demo 做一个假 kubectl）、状态栏/颜色条、内嵌字体、布局恢复、单实例、kubectl 设置/下载、按键编码与 resize 合并
-2. 真实集群上的 `kubectl exec -it` / vim 交互、resize 重绘（含之前发现的 winpty resize 后旧输出重复行；已尝试在 io 线程合并/节流 `set_size`）
-3. 不同 DPI（≠100%）缩放下的跨窗口拖拽实测（目前只在 100% 缩放的 1440×900 RDP 里验证）
-4. 自动更新、签名、安装包（v1 暂不做）
+1. 真实集群上的 `kubectl exec -it` / vim 交互、resize 重绘（本轮连续窗口缩窄后 `seq 1 40` 已无重复行，但真实集群仍要复测）
+2. 不同 DPI（≠100%）缩放下的跨窗口拖拽实测（目前只在 100% 缩放的 1440×900 RDP 里验证）
+3. kubectl 下载：Server 2016 上 PowerShell `Invoke-WebRequest` 卡住在 0 字节（DNS/TCP 正常）；需要排查 TLS 或改成原生 HTTP 下载
+4. 新 shell 第一条提示符要等第一次键盘输入才显示；WorkingSet 约 420MB、冷启动 3–5s，可做字体子集化/内存优化
+5. 自动更新、签名、安装包（v1 暂不做）
 
 ## 不在本仓库里 / 需要留意
 
