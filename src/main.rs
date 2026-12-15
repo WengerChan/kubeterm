@@ -111,6 +111,7 @@ impl Running {
             }
             Err(error) => eprintln!("kubeterm: could not open a session: {error}"),
         }
+        self.refresh_title();
     }
 
     /// How many cells fit under the tab bar.
@@ -119,7 +120,7 @@ impl Running {
         let ppp = self.window.scale_factor() as f32;
         let width = size.width as usize;
         let height = (size.height as f32 - BAR_HEIGHT * ppp).max(1.0) as usize;
-        let (cell_w, cell_h) = (self.font_cell());
+        let (cell_w, cell_h) = self.font_cell();
         ((width / cell_w).max(8), (height / cell_h).max(2))
     }
 
@@ -418,6 +419,7 @@ impl Running {
                 if self.sessions.is_empty() {
                     self.open_tab(Open::Local);
                 }
+                self.refresh_title();
             }
         }
 
@@ -439,6 +441,22 @@ impl Running {
             egui_delay.min(Duration::from_millis(200))
         };
         self.next_frame = Instant::now() + delay;
+    }
+
+    /// The window title names the active tab's cluster, so a glance at the taskbar
+    /// still says which cluster (design D16).
+    fn refresh_title(&self) {
+        match self.sessions.get(self.active) {
+            Some(session) => {
+                let mut title = session.identity.name.clone();
+                if let Some(namespace) = &session.identity.namespace {
+                    title.push_str(&format!(" · {namespace}"));
+                }
+                title.push_str(" — kubeterm");
+                self.window.set_title(&title);
+            }
+            None => self.window.set_title("kubeterm"),
+        }
     }
 
     fn close_active(&mut self) {
@@ -621,6 +639,7 @@ impl ApplicationHandler for App {
         if let Some(session) = running.sessions.get(running.active) {
             session.snapshot(&mut running.screen);
         }
+        running.refresh_title();
         self.running = Some(running);
         if let Some(running) = &self.running {
             running.window.request_redraw();
