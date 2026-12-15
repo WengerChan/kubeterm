@@ -72,7 +72,7 @@ cargo run  --bin term-probe
 ## 测试
 
 - CI：`probe`（探针 P2）、`checks`（fmt + 测试）、`product`（构建 + `--smoke` + 绿包）。
-- 本机：`cargo test`（配置/日志/调色板/拖拽命中/分屏布局/选择与滚动条/选词选行/布局持久化/按键编码，54 个测试，不需要 Windows）。
+- 本机：`cargo test`（配置/日志/调色板/拖拽命中/分屏布局/选择与滚动条/选词选行/布局持久化/按键编码，55 个测试，不需要 Windows）。
 - 服务器：`kubeterm.exe --smoke` 验证 winpty + BusyBox + 终端模型的产品路径；GUI 要在 RDP 会话里看。
 
 ## 在 Server 2016 上验证过（2026-12-15）

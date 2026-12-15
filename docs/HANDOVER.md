@@ -110,7 +110,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 **构建/测试**
 
 ```sh
-cargo test                 # 54 个单测（macOS 也能跑）
+cargo test                 # 55 个单测（macOS 也能跑）
 cargo check --target x86_64-pc-windows-msvc   # 类型检查 Windows 后端
 ```
 
