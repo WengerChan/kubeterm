@@ -20,7 +20,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 | 分屏 pane | ✅ 已实现并在 Server 2016 RDP 实测（`ed0aee5`）：一个 tab 内可嵌套拆分，每个 pane 是独立 shell 会话、共享该 tab 的 `KUBECONFIG`；焦点 pane 有边框。快捷键：`Ctrl+Shift+D` 左右分屏、`Ctrl+Shift+E` 上下分屏、`Ctrl+Shift+Q` 关闭焦点 pane（最后一个 pane 则关 tab）、`Ctrl+Shift+方向键` 切换焦点 pane；鼠标点击 pane 聚焦，拖动分隔线调整比例 |
 | 选中 / 复制粘贴 / 滚动条 | ✅ 已实现并在 Server 2016 RDP 实测（`4c03d50` + `ba26389`）：鼠标拖动选择（选区反色高亮，锚定网格行，反向拖动同样支持）；双击选词（`SelectionType::Semantic`）、三击选行（`SelectionType::Lines`，含换行续行）——点击间隔 ≤500ms 且位置差 ≤4px 视为连击；`Ctrl+Shift+C` 复制选区到 Windows 剪贴板，`Ctrl+Shift+V` 粘贴（终端开启 bracketed paste 时自动包 `ESC[200~…ESC[201~`，否则换行转 `\r`）；每个 pane 右侧有滚动条（只在有回滚历史时出现），可点击/拖动，鼠标滚轮照常滚动焦点 pane |
 | 日志面板 pod 选择器 | ✅ 已实现（`e7eb095`，已实测）：对话框可选择连接、namespace、点「加载 pods」在后台线程跑 `kubectl get pods -o json`，pod 列表带 phase、容器列表、可过滤、可打开；多容器 pod 可选 container；日志跟随脚本改用连接选定的 `$K` 并加 `--timestamps`（已修掉原来写了 `$K` 却调用 PATH 里 `kubectl` 的问题）。demo 集群是假地址，只能测错误态；JSON 解析有单测 |
-| 会话状态栏 + tab 颜色条 + kubectl 版本 | ✅ 已实现（`e7eb095`，已实测）：每个 pane 顶部 18px 状态栏显示 `连接 · ctx=… · ns=… · kubectl x.y.z`；状态栏点击只聚焦不选区；tab 标题 = 连接名 · namespace；`connection.toml` 的 `color` 支持 `#rgb/#rrggbb` 和基本颜色名；kubectl 版本用 `kubectl version --client -o json` 检测并缓存；有效 context/namespace 会从 kubeconfig 解析 |
+| 会话状态栏 + tab 颜色条 + kubectl 版本 | ✅ 已实现（`e7eb095`，已实测；后续 `74eb5de` 移到底部）：每个 pane 底部 18px 状态栏显示 `连接 · ctx=… · ns=… · kubectl x.y.z`；状态栏点击只聚焦不选区；tab 标题 = 连接名 · namespace；`connection.toml` 的 `color` 支持 `#rgb/#rrggbb` 和基本颜色名；kubectl 版本用 `kubectl version --client -o json` 检测并缓存；有效 context/namespace 会从 kubeconfig 解析 |
 | 内嵌 CJK 等宽字体 | ✅ 已实现（`e7eb095`，已实测）：`assets/NotoSansMonoCJKsc-Regular.otf`（SIL OFL 1.1，GB2312 子集约 1.8MB / 7,875 glyph；完整字库可从旧 commit 找回或用 `font=` 指定）作为终端主字体，Latin/CJK 宽度严格 2:1（单测校验）；`config.toml` 的 `font = "路径"` 可替换；egui 中文回退也用它；字体只解析一次、pane 共享 `Arc<Font>` |
 | 布局持久化（D13） | ✅ 已实现（`e7eb095`，已实测）：`.kubeterm/layout.toml` 保存多窗口 / 多 tab / 连接 slug / 分屏树与比例 / active tab / 焦点 pane / 窗口内尺寸与窗口位置（x/y）；启动时重建新 shell 会话并恢复分屏；布局变更后在 `about_to_wait` 落盘（临时文件 + rename），关闭最后一个窗口时保存当前快照 |
 | 单实例（D7） | ✅ 已实现（`e7eb095`，已实测）：每用户命名管道 `\\.\pipe\kubeterm-<user>`；首次启动创建监听线程并通过 EventLoopProxy 投递消息，再次启动写 `activate` 或 `--open <slug>` 后退出；已有实例聚焦最后一个窗口或打开对应连接 |
@@ -34,6 +34,9 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 - `kubeterm.exe --smoke`（WinRM session 0）：winpty + busybox + 终端模型，`uname -a` 输出正确。
 - GUI（RDP session 2）：窗口居中、tab 栏、终端画布、键盘输入（含空格）、中文字体、`+`/`导入`/`日志` 对话框。
 - 集群 tab：`demo · kube-system — kubeterm`；`echo $KUBECONFIG` 指向 `.session-<pid>.yaml`，`cat` 出来 `current-context`、`namespace` 已改，相对证书路径保留。
+- 状态栏移到底部（构建 `74eb5de`，RDP 自动化）：
+  - 每个 pane 的 `连接 · ctx=… · ns=… · kubectl x.y.z` 状态条从 pane 顶部挪到底部（终端从 pane 顶部起、底部留 status_px；点击状态条仍只聚焦不选区）；分屏后每个 pane 各自底部一条（截图 `2026-12-15-status-bottom-demo.png`、`-split.png`）。
+  - 顺带发现：窗口按整屏 1440×900 居中时底边在 y≈882，被 40px 任务栏（工作区到 860）盖住，底部状态条正好看不见。新增 `SPI_GETWORKAREA`，新建/恢复的窗口先夹进工作区（只在主显示器上生效），窗口会上移到可见范围。
 - 修 `exit` 卡住（构建 `3763016`，RDP 自动化）：
   - 现象：tab 里 `exit` 回车后“卡住”——旧提示符还在但输入没反应。
   - 根因：io 线程在 shell 退出时发 `alive` 信号，UI 从未读 `Session::alive()`；tab 继续显示死掉的 pty，键写进已断开的 control 通道。

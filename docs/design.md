@@ -46,7 +46,7 @@
 | D13 | 重启恢复布局，不保留进程与滚动历史 | 与 Windows Terminal 一致，避免"恢复一堆死会话" | 需要把 tab/pane 结构与连接存成纯文本 |
 | D14 | 内嵌一份等宽 CJK 字体，允许用户换 | 中英严格 2:1，`kubectl` 表格不歪 | 包体 +10–20MB |
 | D15 | 键位照 motty：模糊键归终端（无选中时 `Ctrl+C` 给前台进程，`Ctrl+W` 当词删除，`Ctrl+V` 在 vim 里是块选择），应用只在终端无意义的键上接管 | 复用已被验证的仲裁规则，避免和 shell 抢键 | 需要一套"谁拥有这个键"的判定层 |
-| D16 | 身份显示：tab 标题 = 连接名 + namespace；tab 左侧颜色条；每个 pane 顶部一行状态栏（连接 · context · ns · 版本） | 直接回应"不确定对着哪个集群" | 每行终端少一行高度 |
+| D16 | 身份显示：tab 标题 = 连接名 + namespace；tab 左侧颜色条；每个 pane 底部一行状态栏（连接 · context · ns · 版本） | 直接回应"不确定对着哪个集群" | 每行终端少一行高度；底部条要考虑任务栏遮挡（窗口按工作区夹位置） |
 | D17 | CI（Windows）出绿色 zip，解压即用，不写注册表、不需要管理员 | 跳板机上通常没有安装权限 | 无自动更新、无签名（v1） |
 | D18 | 发布构建一律 `-C target-feature=+crt-static`（静态链接 CRT） | 目标机上没有 VC++ 运行库，动态链接的 exe 直接 `0xC0000135` | 包体略大；换编译器或升级 Rust 时要确认该目标仍支持静态 CRT |
 | D19 | 一个 kubeconfig 里多个 context 时，会话启动时派生一份临时 kubeconfig，钉住 `current-context` 与默认 namespace | `helm`、`k9s`、脚本看到的都是同一个集群；配置目录里的原文件不被改写 | 多一个临时文件的生命周期；相对路径要处理（见 §7.1） |
@@ -63,14 +63,13 @@
 ┌─ kubeterm ────────────────────────────────────────────────┐
 │ [● 生产-A  default] [● 测试-B  kube-system] [+]           │  tab 条
 ├───────────────────────────────────────────────────────────┤
-│ 生产-A · ctx=prod-a · ns=default · kubectl 1.34    ← 状态栏│
 │ $ kubectl get pods                                        │
 │ NAME                READY   STATUS    AGE                  │
 │ web-7d9c8f5b6-4xk2p 1/1     Running   3d                  │
-│                                                           │
+│ 生产-A · ctx=prod-a · ns=default · kubectl 1.34    ← 状态栏│
 │ ─────────────── 分割线（可拖动） ────────────────────────  │
-│ 生产-A · ctx=prod-a · ns=default · logs:web-…       ← 日志 pane
 │ [12:01:03] server listening on :8080                      │
+│ 生产-A · ctx=prod-a · ns=default · logs:web-…       ← 状态栏│
 └───────────────────────────────────────────────────────────┘
 ```
 
