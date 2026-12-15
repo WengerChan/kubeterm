@@ -2210,6 +2210,12 @@ impl WindowState {
         if event.state != ElementState::Pressed {
             return;
         }
+        // A focused egui text field owns the keyboard; otherwise typing into a
+        // dialog (e.g. a kubectl version) also leaked the characters into the
+        // terminal behind it.
+        if self.egui_ctx.egui_wants_keyboard_input() {
+            return;
+        }
         // App-level chords use Ctrl+Shift, so the plain Ctrl chords stay with the
         // shell (design D15, motty arbitration rule).
         let ctrl = self.modifiers.control_key();
