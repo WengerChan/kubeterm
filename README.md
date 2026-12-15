@@ -57,6 +57,15 @@ cargo run  --bin term-probe
 - 本机：`cargo test`（配置/日志/调色板，16 个测试，不需要 Windows）。
 - 服务器：`kubeterm.exe --smoke` 验证 winpty + BusyBox + 终端模型的产品路径；GUI 要在 RDP 会话里看。
 
+## 在 Server 2016 上验证过（2026-12-15）
+
+- `--smoke`：winpty + BusyBox + 终端模型，WinRM 的 session 0 里跑通。
+- GUI：窗口、tab 栏、终端画布、键盘输入（含空格）、`导入`/`日志`/`+` 对话框、中文字体。
+- 集群 tab：`demo · kube-system`，`echo $KUBECONFIG` 得到派生文件，`cat` 出来 `current-context: demo-ctx`、`namespace: kube-system` 已生效、相对证书路径保留。
+- 截图在测试时由 RDP 会话里抓取（`%TEMP%\shot.png`）。
+
+还没做的：多窗口与 Chrome 式拖标签、分屏、选中/复制、滚动条、日志面板的 pod 选择、会话状态栏、内嵌 CJK 等宽字体。
+
 ## 关键约束
 
 - 目标机器是 Windows Server 2016，**没有 ConPTY**，PTY 只能走 winpty。
