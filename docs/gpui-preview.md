@@ -19,11 +19,16 @@ Screenshots (real Server 2016 RDP, build `e7fb2cc` / gpui-bin `20f3397`):
 caption 按钮 46→40px 宽，图标 12→15px 并加大几何（minimize/min/max/restore/close
 都换成更接近系统风格的清晰图标）。
 
+2026-12-16 参考图重做（build `0b53f00` / gpui-bin `6c65af5`）：
+- `docs/screenshots/2026-12-16-gpui-reference-design-main.png`
+- `docs/screenshots/2026-12-16-gpui-reference-design-palette.png`
+
+按用户参考图重做：58px 顶栏（蓝色 kube disc + kubeterm + v0.1.0、居中「搜索会话… Ctrl+Shift+P」pill、侧栏/分屏/设置三个 icon、细分割线 + caption），去掉左侧 activity rail；344px 连接侧栏（连接 (3) + 加/刷新/切换图标、过滤连接、生产集群 A·Prod / 预发环境·Staging / 测试集群·Testing 三张连接卡：状态点 + ctx/ns + Pods/latency、导入 kubeconfig 按钮、底部 14/14 Pods · 8/8 Pods）；38px tab strip（kube disc icon、active 底部 2px 蓝线、+ 和 split icon）；终端提示词改为 `demo-ctx (kube-system) ~ #`，Running / Ready 用绿色高亮背景；32px 状态栏（Connected / Namespace / Shell / KBs / Latency / GPUI: 144 FPS / 1/1 Panes）。
 ## What runs
 
-The complete V3 workbench shell in GPUI: 34px integrated titlebar, 40px rail, 216px
-Sessions/Connections sidebar, 32px tab strip, terminal scene, 26px status bar, Tokyo
-Night tokens, SVG icons from `src/icons.rs`.
+The current (reference-image) shell in GPUI: 58px top bar, 344px connection sidebar
+with three connection cards, 38px tab strip, terminal scene with Running/Ready
+highlights, 32px status bar. The old activity rail is gone.
 
 Interactions verified on Server 2016: command pill → palette (fade), palette command
 "显示 / 隐藏侧栏" → 180ms eased sidebar collapse, rail → Connections page, connection
