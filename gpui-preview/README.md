@@ -38,8 +38,8 @@ Windows 10 1703). `add_fonts` returns an error in this preview (we do not load c
 
 ## What this shell has
 
-- GPUI workbench layout: 40px integrated title bar (brand / command pill / sidebar toggle /
-  window-control hit areas), 44px rail, 248px Sessions·Connections sidebar, 36px tab strip,
+- GPUI workbench layout: 34px integrated title bar (brand / command pill / sidebar toggle /
+  window-control hit areas), 40px rail, 216px Sessions·Connections sidebar, 32px tab strip,
   terminal scene, 26px status bar. Tokyo Night tokens from `src/theme.rs`.
 - Real GPUI interactions: tab switch/close/+; sidebar rows, page switch from the rail,
   connections → new tab; sidebar toggle via the titlebar button with a 180ms eased width

@@ -11,10 +11,18 @@ Screenshots (real Server 2016 RDP, build `e7fb2cc` / gpui-bin `20f3397`):
 - `docs/screenshots/2026-12-15-gpui-workbench-connections.png`
 - `docs/screenshots/2026-12-15-gpui-workbench-connection-tab.png`
 
+2026-12-16 收窄后（build `efb7c4b` / gpui-bin `3695e3f`）：
+- `docs/screenshots/2026-12-16-gpui-workbench-compact-main.png`
+- `docs/screenshots/2026-12-16-gpui-workbench-compact-palette.png`
+
+收窄：顶栏 40→34px、tab 条 36→32px、rail 44→40px、侧栏 248→216px；右上
+caption 按钮 46→40px 宽，图标 12→15px 并加大几何（minimize/min/max/restore/close
+都换成更接近系统风格的清晰图标）。
+
 ## What runs
 
-The complete V3 workbench shell in GPUI: 40px integrated titlebar, 44px rail, 248px
-Sessions/Connections sidebar, 36px tab strip, terminal scene, 26px status bar, Tokyo
+The complete V3 workbench shell in GPUI: 34px integrated titlebar, 40px rail, 216px
+Sessions/Connections sidebar, 32px tab strip, terminal scene, 26px status bar, Tokyo
 Night tokens, SVG icons from `src/icons.rs`.
 
 Interactions verified on Server 2016: command pill → palette (fade), palette command
