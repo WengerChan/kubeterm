@@ -61,7 +61,7 @@ const CAPTION_W: f32 = 40.;
 const SIDEBAR_TOGGLE_W: f32 = 30.;
 const STATUS_H: f32 = 32.;
 
-const SCENE: &str = "\x1b[38;2;90;166;255m☸\u{fe0e} \x1b[38;2;122;162;247mdemo-ctx (kube-system)\x1b[0m ~ # kubectl get pods -n kube-system\nNAME                               READY   STATUS    RESTARTS   AGE\n\x1b[38;2;124;200;255mcoredns-6f6b679f8f-4t8lq\x1b[0m           1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\n\x1b[38;2;124;200;255metcd-demo-control-plane\x1b[0m            1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\n\x1b[38;2;124;200;255mkube-apiserver-demo-control-plane\x1b[0m  1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\n\x1b[38;2;124;200;255mkube-controller-manager-demo\x1b[0m       1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\nkube-scheduler-demo                1/1     \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m   0          18d\n\n\x1b[38;2;90;166;255m☸\u{fe0e} \x1b[38;2;122;162;247mdemo-ctx (kube-system)\x1b[0m ~ # kubectl get nodes\nNAME                 STATUS   ROLES           AGE   VERSION\ndemo-control-plane  \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Ready \x1b[0m    control-plane   18d   v1.31.6\ndemo-worker-01      \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Ready \x1b[0m    <none>          18d   v1.31.6\n\n\x1b[38;2;90;166;255m☸\u{fe0e} \x1b[38;2;122;162;247mdemo-ctx (kube-system)\x1b[0m ~ # kubectl █ get services -n kube-system\n";
+const SCENE: &str = "\x1b[38;2;90;166;255m⎈ \x1b[38;2;122;162;247mdemo-ctx (kube-system)\x1b[0m ~ # kubectl get pods -n kube-system\nNAME                               READY   STATUS    RESTARTS   AGE\n\x1b[38;2;124;200;255mcoredns-6f6b679f8f-4t8lq\x1b[0m           1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\n\x1b[38;2;124;200;255metcd-demo-control-plane\x1b[0m            1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\n\x1b[38;2;124;200;255mkube-apiserver-demo-control-plane\x1b[0m  1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\n\x1b[38;2;124;200;255mkube-controller-manager-demo\x1b[0m       1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\nkube-scheduler-demo                1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\n\n\x1b[38;2;90;166;255m⎈ \x1b[38;2;122;162;247mdemo-ctx (kube-system)\x1b[0m ~ # kubectl get nodes\nNAME                 STATUS   ROLES           AGE   VERSION\ndemo-control-plane  \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Ready \x1b[0m    control-plane   18d   v1.31.6\ndemo-worker-01      \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Ready \x1b[0m    <none>          18d   v1.31.6\n\n\x1b[38;2;90;166;255m⎈ \x1b[38;2;122;162;247mdemo-ctx (kube-system)\x1b[0m ~ # kubectl █ get services -n kube-system\n";
 
 const CONNECTIONS: [ConnSpec; 3] = [
     ConnSpec {
@@ -431,6 +431,24 @@ fn rail_icon(icon: &'static [u8], active: bool) -> AnyElement {
     }
 }
 
+fn kube_mark(size: f32) -> AnyElement {
+    div()
+        .w(px(size))
+        .h(px(size))
+        .rounded_full()
+        .bg(rgb(C_ACCENT))
+        .flex()
+        .justify_center()
+        .items_center()
+        .child(
+            svg()
+                .size(px(size * 0.8))
+                .data(icons::KUBE_WHEEL)
+                .text_color(rgb(0xffffff)),
+        )
+        .into_any_element()
+}
+
 impl Workbench {
     fn titlebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let maximized = window.is_maximized();
@@ -445,7 +463,7 @@ impl Workbench {
             .gap(px(8.))
             .pl(px(14.))
             .window_control_area(WindowControlArea::Drag)
-            .child(svg().size(px(26.)).data(icons::KUBE))
+            .child(kube_mark(26.))
             .child(
                 div()
                     .text_size(px(15.5))
@@ -833,7 +851,7 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(svg().size(px(20.)).data(icons::KUBE))
+                    .child(kube_mark(20.))
                     .child(
                         div()
                             .text_size(px(14.5))
@@ -1068,7 +1086,7 @@ impl Workbench {
                 this.active = i;
                 cx.notify();
             }))
-            .child(svg().size(px(15.)).data(icon).text_color(rgb(color)))
+            .child(if tab.kind == TabKind::Cluster { kube_mark(15.) } else { svg().size(px(15.)).data(icon).text_color(rgb(color)).into_any_element() })
             .child(
                 div()
                     .text_size(px(12.5))
