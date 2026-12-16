@@ -19,39 +19,49 @@ use gpui::{
 use gpui_platform::application;
 
 // Tokyo Night — the same derived token values as src/theme.rs.
-const C_BG: u32 = 0x1a1b26;
-const C_TEXT: u32 = 0xc0caf5;
-const C_MUTED: u32 = 0x848baa;
-const C_FAINT: u32 = 0x60657d;
-const C_ACCENT: u32 = 0x7aa2f7;
-const C_BORDER: u32 = 0x33343e;
-const C_BORDER_STRONG: u32 = 0x56565e;
-const C_SURFACE: u32 = 0x2b2c36;
-const C_SURFACE_HOVER: u32 = 0x353640;
-const C_FIELD: u32 = 0x161721;
-const C_TAB_HOVER: u32 = 0x282933;
-const C_ACCENT_SOFT: u32 = 0x7aa2f726;
-const C_ACCENT_RAIL: u32 = 0x7aa2f722;
+// Reference-image palette (2026-12-16): dark navy, cool blue, green/orange badges.
+const C_BG: u32 = 0x0c0f18;
+const C_TOPBAR: u32 = 0x111924;
+const C_SIDEBAR: u32 = 0x0e1622;
+const C_CARD: u32 = 0x111a28;
+const C_CARD_HOVER: u32 = 0x162235;
+const C_CARD_BORDER: u32 = 0x24334a;
+const C_TEXT: u32 = 0xd6dded;
+const C_MUTED: u32 = 0x8b98ae;
+const C_FAINT: u32 = 0x5f6d84;
+const C_ACCENT: u32 = 0x5ea7ff;
+const C_BORDER: u32 = 0x1d2839;
+const C_BORDER_STRONG: u32 = 0x33445c;
+const C_SURFACE: u32 = 0x151f2e;
+const C_SURFACE_HOVER: u32 = 0x1c2a3e;
+const C_FIELD: u32 = 0x0f1825;
+const C_TAB_HOVER: u32 = 0x141f2d;
+const C_TAB_ACTIVE: u32 = 0x162130;
+const C_ACCENT_SOFT: u32 = 0x5ea7ff26;
+const C_ACCENT_RAIL: u32 = 0x5ea7ff22;
 const C_WHITE_HOVER: u32 = 0xffffff0d;
 const C_WHITE_HOVER_MORE: u32 = 0xffffff14;
 const C_CLOSE_HOVER: u32 = 0xd5232f;
 const C_CYAN: u32 = 0x7dcfff;
-const C_GREEN: u32 = 0x9ece6a;
-const C_ORANGE: u32 = 0xff9e64;
+const C_GREEN: u32 = 0x5dd68b;
+const C_ORANGE: u32 = 0xe0a15f;
 const C_DANGER: u32 = 0xf7768e;
 const C_WARNING: u32 = 0xe0af68;
+const C_GREEN_BG: u32 = 0x123a2c;
+const C_ORANGE_BG: u32 = 0x3a2c1c;
+const C_BLUE_BG: u32 = 0x173957;
 
-// Compact workbench chrome (2026-12-16 feedback: slimmer top bar / sidebar).
-const CHROME_H: f32 = 34.;
-const TAB_STRIP_H: f32 = 32.;
+const CHROME_H: f32 = 58.;
+const TAB_STRIP_H: f32 = 38.;
 const RAIL_W: f32 = 40.;
-const SIDEBAR_W: f32 = 216.;
-const SIDEBAR_HEADER_H: f32 = 32.;
-const CHROME_SIDE: f32 = 160.;
+const SIDEBAR_W: f32 = 344.;
+const SIDEBAR_HEADER_H: f32 = 44.;
+const CHROME_SIDE: f32 = 240.;
 const CAPTION_W: f32 = 40.;
 const SIDEBAR_TOGGLE_W: f32 = 30.;
+const STATUS_H: f32 = 32.;
 
-const SCENE: &str = "\x1b[38;2;122;162;247m~\x1b[0m # kubectl get pods -n kube-system\nNAME                               READY   STATUS    RESTARTS   AGE\n\x1b[38;2;125;207;255mcoredns-6f6b679f8f-4t8lq\x1b[0m           1/1     \x1b[38;2;158;206;106mRunning\x1b[0m   0          18d\n\x1b[38;2;125;207;255metcd-demo-control-plane\x1b[0m            1/1     \x1b[38;2;158;206;106mRunning\x1b[0m   0          18d\n\x1b[38;2;125;207;255mkube-apiserver-demo-control-plane\x1b[0m  1/1     \x1b[38;2;158;206;106mRunning\x1b[0m   0          18d\n\x1b[38;2;125;207;255mkube-controller-manager-demo\x1b[0m       1/1     \x1b[38;2;158;206;106mRunning\x1b[0m   0          18d\nkube-scheduler-demo                1/1     \x1b[38;2;224;175;104mRunning\x1b[0m   0          18d\n\n\x1b[38;2;122;162;247m~\x1b[0m # kubectl get nodes\nNAME                 STATUS   ROLES           AGE   VERSION\ndemo-control-plane   \x1b[38;2;158;206;106mReady\x1b[0m    control-plane   18d   v1.31.6\ndemo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d   v1.31.6\n\n\x1b[38;2;122;162;247m~\x1b[0m # \n";
+const SCENE: &str = "\x1b[38;2;90;166;255m☸ \x1b[38;2;122;162;247mdemo-ctx (kube-system)\x1b[0m ~ # kubectl get pods -n kube-system\nNAME                               READY   STATUS    RESTARTS   AGE\n\x1b[38;2;124;200;255mcoredns-6f6b679f8f-4t8lq\x1b[0m           1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\n\x1b[38;2;124;200;255metcd-demo-control-plane\x1b[0m            1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\n\x1b[38;2;124;200;255mkube-apiserver-demo-control-plane\x1b[0m  1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\n\x1b[38;2;124;200;255mkube-controller-manager-demo\x1b[0m       1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\nkube-scheduler-demo                1/1     \x1b[38;2;224;175;104mRunning\x1b[0m   0          18d\n\n\x1b[38;2;90;166;255m☸ \x1b[38;2;122;162;247mdemo-ctx (kube-system)\x1b[0m ~ # kubectl get nodes\nNAME                 STATUS   ROLES           AGE   VERSION\ndemo-control-plane  \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Ready \x1b[0m    control-plane   18d   v1.31.6\ndemo-worker-01      \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Ready \x1b[0m    <none>          18d   v1.31.6\n\n\x1b[38;2;90;166;255m☸ \x1b[38;2;122;162;247mdemo-ctx (kube-system)\x1b[0m ~ # kubectl █ get services -n kube-system\n";
 
 const CONNECTIONS: [ConnSpec; 3] = [
     ConnSpec {
@@ -102,6 +112,24 @@ struct ConnSpec {
     ns: &'static str,
     color: Option<u32>,
 }
+
+#[derive(Clone, Copy)]
+struct ConnCardSpec {
+    name: &'static str,
+    badge: &'static str,
+    badge_fg: u32,
+    badge_bg: u32,
+    dot: u32,
+    ctx: &'static str,
+    ns: &'static str,
+    pods: &'static str,
+}
+
+const CONN_CARDS: [ConnCardSpec; 3] = [
+    ConnCardSpec { name: "生产集群 A", badge: "Prod", badge_fg: C_GREEN, badge_bg: C_GREEN_BG, dot: C_GREEN, ctx: "demo-ctx", ns: "kube-system", pods: "14/14 Pods · 22ms" },
+    ConnCardSpec { name: "预发环境", badge: "Staging", badge_fg: C_ORANGE, badge_bg: C_ORANGE_BG, dot: C_ORANGE, ctx: "demo-ctx", ns: "staging", pods: "8/8 Pods" },
+    ConnCardSpec { name: "测试集群", badge: "Testing", badge_fg: 0x69c0ff, badge_bg: C_BLUE_BG, dot: 0x69c0ff, ctx: "demo-ctx", ns: "default", pods: "4/4 Pods" },
+];
 
 #[derive(Clone, Copy)]
 enum PalCmd {
@@ -190,6 +218,7 @@ struct Workbench {
     sidebar_epoch: u64,
     palette_open: bool,
     palette_epoch: u64,
+    active_conn: usize,
     scene_text: SharedString,
     scene_highlights: Vec<(Range<usize>, HighlightStyle)>,
 }
@@ -203,50 +232,60 @@ fn tab_subtitle(tab: &TabSpec) -> String {
 fn build_scene() -> (SharedString, Vec<(Range<usize>, HighlightStyle)>) {
     let mut text = String::new();
     let mut highlights = Vec::new();
-    let mut add = |s: &str, color: Option<u32>| {
+    let mut fg: Option<u32> = None;
+    let mut bg: Option<u32> = None;
+    let mut add = |s: &str, fg: Option<u32>, bg: Option<u32>| {
+        if s.is_empty() {
+            return;
+        }
         let start = text.len();
         text.push_str(s);
-        if let Some(c) = color {
+        if fg.is_some() || bg.is_some() {
             highlights.push((
                 start..text.len(),
                 HighlightStyle {
-                    color: Some(rgb(c).into()),
+                    color: fg.map(|c| rgb(c).into()),
+                    background_color: bg.map(|c| rgb(c).into()),
                     ..Default::default()
                 },
             ));
         }
     };
 
-    // Split the ANSI scene into plain text + GPUI highlight ranges once.
     for (i, seg) in SCENE.split('\u{1b}').enumerate() {
         if i == 0 {
             if !seg.is_empty() {
-                add(seg, None);
+                add(seg, fg, bg);
             }
             continue;
         }
         let Some(pos) = seg.find('m') else { continue };
         let code = seg[..pos].strip_prefix('[').unwrap_or(&seg[..pos]);
         let tail = &seg[pos + 1..];
-        let color = if code == "0" {
-            None
-        } else if let Some(rest) = code.strip_prefix("38;2;") {
-            let mut parts = rest.split(';');
-            let r: u32 = parts.next().unwrap_or("0").parse().unwrap_or(0);
-            let g: u32 = parts.next().unwrap_or("0").parse().unwrap_or(0);
-            let b: u32 = parts.next().unwrap_or("0").parse().unwrap_or(0);
-            Some((r << 16) | (g << 8) | b)
+        if code == "0" {
+            fg = None;
+            bg = None;
         } else {
-            continue;
-        };
+            let parts: Vec<&str> = code.split(';').collect();
+            if parts.len() == 5 {
+                let r = parts[2].parse::<u32>().unwrap_or(0);
+                let g = parts[3].parse::<u32>().unwrap_or(0);
+                let b = parts[4].parse::<u32>().unwrap_or(0);
+                let c = (r << 16) | (g << 8) | b;
+                if parts[0] == "38" {
+                    fg = Some(c);
+                } else if parts[0] == "48" {
+                    bg = Some(c);
+                }
+            }
+        }
         if !tail.is_empty() {
-            add(tail, color);
+            add(tail, fg, bg);
         }
     }
-    add("█", Some(C_TEXT));
+    add("█", Some(C_TEXT), None);
     (text.into(), highlights)
 }
-
 impl Workbench {
     fn new() -> Self {
         let (scene_text, scene_highlights) = build_scene();
@@ -277,6 +316,7 @@ impl Workbench {
             sidebar_epoch: 0,
             palette_open: false,
             palette_epoch: 0,
+            active_conn: 0,
             scene_text,
             scene_highlights,
         }
@@ -402,57 +442,36 @@ impl Workbench {
             .h_full()
             .flex()
             .items_center()
-            .gap(px(6.))
-            .pl(px(10.))
+            .gap(px(8.))
+            .pl(px(14.))
             .window_control_area(WindowControlArea::Drag)
+            .child(svg().size(px(26.)).data(icons::KUBE))
             .child(
                 div()
-                    .w(px(22.))
-                    .h(px(22.))
-                    .rounded(px(6.))
-                    .bg(rgb(C_ACCENT))
-                    .flex()
-                    .justify_center()
-                    .items_center()
-                    .child(
-                        svg()
-                            .size(px(12.))
-                            .data(icons::TERMINAL)
-                            .text_color(rgb(0x10121c)),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(13.))
+                    .text_size(px(15.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("kubeterm"),
             )
             .child(
                 div()
-                    .text_size(px(9.5))
-                    .text_color(rgb(C_FAINT))
-                    .child("0.1.0"),
-            )
-            .child(
-                div()
-                    .px(px(5.))
-                    .py(px(1.))
-                    .rounded(px(4.))
-                    .bg(rgba(C_ACCENT_SOFT))
-                    .text_size(px(8.5))
-                    .text_color(rgb(C_ACCENT))
-                    .child("GPUI"),
+                    .px(px(7.))
+                    .py(px(2.))
+                    .rounded(px(7.))
+                    .bg(rgb(0x1c2636))
+                    .text_size(px(10.5))
+                    .text_color(rgb(C_MUTED))
+                    .child("v0.1.0"),
             );
 
         let pill = div()
             .id("command-pill")
-            .w(px(360.))
-            .h(px(28.))
-            .px(px(10.))
+            .w(px(320.))
+            .h(px(32.))
+            .px(px(12.))
             .flex()
             .items_center()
-            .gap(px(6.))
-            .rounded(px(6.))
+            .gap(px(8.))
+            .rounded(px(8.))
             .bg(rgb(C_FIELD))
             .border_1()
             .border_color(rgb(C_BORDER))
@@ -462,23 +481,18 @@ impl Workbench {
                 this.open_palette();
                 cx.notify();
             }))
-            .child(
-                svg()
-                    .size(px(12.))
-                    .data(icons::SEARCH)
-                    .text_color(rgb(C_MUTED)),
-            )
+            .child(svg().size(px(14.)).data(icons::SEARCH).text_color(rgb(C_MUTED)))
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(11.5))
+                    .text_size(px(12.5))
                     .text_color(rgb(C_MUTED))
                     .whitespace_nowrap()
-                    .child("搜索会话、连接或运行命令…"),
+                    .child("搜索会话..."),
             )
             .child(
                 div()
-                    .text_size(px(9.5))
+                    .text_size(px(10.5))
                     .text_color(rgb(C_FAINT))
                     .child("Ctrl+Shift+P"),
             );
@@ -506,11 +520,12 @@ impl Workbench {
 
         let toggle = div()
             .id("sidebar-toggle")
-            .w(px(SIDEBAR_TOGGLE_W))
-            .h_full()
+            .w(px(32.))
+            .h(px(32.))
             .flex()
             .justify_center()
             .items_center()
+            .rounded(px(6.))
             .cursor_pointer()
             .hover(|s| s.bg(rgba(C_WHITE_HOVER_MORE)))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -519,9 +534,46 @@ impl Workbench {
             }))
             .child(
                 svg()
-                    .size(px(15.))
+                    .size(px(17.))
                     .data(icons::SIDEBAR)
                     .text_color(if open { rgb(C_ACCENT) } else { rgb(C_MUTED) }),
+            );
+
+        let top_icons = div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(toggle)
+            .child(
+                div()
+                    .id("top-split")
+                    .w(px(32.))
+                    .h(px(32.))
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgba(C_WHITE_HOVER_MORE)))
+                    .child(
+                        svg()
+                            .size(px(16.))
+                            .data(icons::SPLIT_RIGHT)
+                            .text_color(rgb(C_MUTED)),
+                    ),
+            )
+            .child(
+                div()
+                    .id("top-settings")
+                    .w(px(32.))
+                    .h(px(32.))
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgba(C_WHITE_HOVER_MORE)))
+                    .child(svg().size(px(16.)).data(icons::SETTINGS).text_color(rgb(C_MUTED))),
             );
 
         let right = div()
@@ -530,8 +582,8 @@ impl Workbench {
             .flex()
             .items_center()
             .justify_end()
-            .child(toggle)
-            .child(div().w(px(1.)).h(px(16.)).bg(rgb(C_BORDER)))
+            .child(top_icons)
+            .child(div().w(px(1.)).h(px(20.)).mx(px(8.)).bg(rgb(C_BORDER)))
             .child(caption_button(
                 "caption-min",
                 icons::MINIMIZE,
@@ -561,6 +613,7 @@ impl Workbench {
             .flex()
             .items_center()
             .flex_none()
+            .bg(rgb(C_TOPBAR))
             .border_t_1()
             .border_b_1()
             .border_color(rgb(C_BORDER))
@@ -749,138 +802,194 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn sidebar_content(&self, cx: &mut Context<Self>) -> AnyElement {
-        let page = self.sidebar_page;
-        let title = match page {
-            Page::Sessions => "会话",
-            Page::Connections => "连接",
-        };
-        let count = match page {
-            Page::Sessions => self.tabs.len(),
-            Page::Connections => CONNECTIONS.len(),
-        };
-        let header_icon = match page {
-            Page::Sessions => icons::PLUS,
-            Page::Connections => icons::UPLOAD,
-        };
+    fn conn_card(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let card = &CONN_CARDS[i];
+        let selected = i == self.active_conn;
+        div()
+            .id(("conn-card", i))
+            .mx(px(12.))
+            .h(px(88.))
+            .px(px(12.))
+            .py(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .rounded(px(10.))
+            .border_1()
+            .bg(rgb(if selected { C_CARD_HOVER } else { C_CARD }))
+            .border_color(rgb(if selected {
+                C_BORDER_STRONG
+            } else {
+                C_CARD_BORDER
+            }))
+            .cursor_pointer()
+            .hover(|s| s.border_color(rgb(C_BORDER_STRONG)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.active_conn = i;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(svg().size(px(20.)).data(icons::KUBE))
+                    .child(
+                        div()
+                            .text_size(px(14.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(card.name),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(7.))
+                            .bg(rgb(card.badge_bg))
+                            .text_color(rgb(card.badge_fg))
+                            .text_size(px(10.5))
+                            .child(card.badge),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(rgb(card.dot)))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(C_MUTED))
+                            .whitespace_nowrap()
+                            .child(format!("ctx: {} · ns: {}", card.ctx, card.ns)),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(C_MUTED))
+                    .child(card.pods),
+            )
+            .into_any_element()
+    }
 
+    fn sidebar_content(&self, cx: &mut Context<Self>) -> AnyElement {
         let header = div()
             .h(px(SIDEBAR_HEADER_H))
             .flex_none()
             .flex()
             .items_center()
-            .px(px(12.))
+            .px(px(14.))
             .gap(px(6.))
-            .border_b_1()
-            .border_color(rgb(C_BORDER))
-            .child(div().text_size(px(12.5)).child(title))
             .child(
                 div()
-                    .text_size(px(10.))
-                    .text_color(rgb(C_FAINT))
-                    .child(count.to_string()),
+                    .text_size(px(15.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("连接"),
             )
+            .child(div().text_size(px(12.5)).text_color(rgb(C_MUTED)).child("(3)"))
             .child(div().flex_1())
             .child(
                 div()
-                    .id("sidebar-new")
-                    .w(px(22.))
-                    .h(px(22.))
+                    .id("conn-add")
+                    .w(px(24.))
+                    .h(px(24.))
                     .flex()
                     .justify_center()
                     .items_center()
                     .rounded(px(5.))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgba(C_WHITE_HOVER_MORE)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if page == Page::Sessions {
-                            this.add_local();
-                        }
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.add_local();
                         cx.notify();
                     }))
-                    .child(
-                        svg()
-                            .size(px(12.))
-                            .data(header_icon)
-                            .text_color(rgb(C_MUTED)),
-                    ),
+                    .child(svg().size(px(15.)).data(icons::PLUS).text_color(rgb(C_MUTED))),
+            )
+            .child(
+                div()
+                    .id("conn-refresh")
+                    .w(px(24.))
+                    .h(px(24.))
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgba(C_WHITE_HOVER_MORE)))
+                    .child(svg().size(px(15.)).data(icons::REFRESH).text_color(rgb(C_MUTED))),
+            )
+            .child(
+                div()
+                    .id("conn-swap")
+                    .w(px(24.))
+                    .h(px(24.))
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgba(C_WHITE_HOVER_MORE)))
+                    .child(svg().size(px(15.)).data(icons::SWAP).text_color(rgb(C_MUTED))),
             );
 
-        let search_word = match page {
-            Page::Sessions => "过滤会话…",
-            Page::Connections => "过滤连接…",
-        };
         let search = div()
-            .mx(px(10.))
-            .mt(px(10.))
-            .h(px(28.))
-            .px(px(8.))
+            .mx(px(12.))
+            .mt(px(2.))
+            .mb(px(10.))
+            .h(px(34.))
+            .px(px(10.))
             .flex()
             .items_center()
-            .gap(px(6.))
-            .rounded(px(6.))
+            .gap(px(7.))
+            .rounded(px(8.))
             .bg(rgb(C_FIELD))
             .border_1()
             .border_color(rgb(C_BORDER))
-            .child(
-                svg()
-                    .size(px(12.))
-                    .data(icons::SEARCH)
-                    .text_color(rgb(C_MUTED)),
-            )
+            .child(svg().size(px(14.)).data(icons::SEARCH).text_color(rgb(C_MUTED)))
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(px(12.5))
                     .text_color(rgb(C_MUTED))
-                    .child(search_word),
+                    .child("过滤连接..."),
             );
 
-        let rows: Vec<AnyElement> = match page {
-            Page::Sessions => (0..self.tabs.len())
-                .map(|i| self.session_row(i, cx))
-                .collect(),
-            Page::Connections => (0..CONNECTIONS.len())
-                .map(|i| self.connection_row(i, cx))
-                .collect(),
-        };
+        let import = div()
+            .id("import-kubeconfig")
+            .mx(px(12.))
+            .mb(px(10.))
+            .h(px(40.))
+            .flex()
+            .justify_center()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(C_CARD_BORDER))
+            .bg(rgb(C_CARD))
+            .cursor_pointer()
+            .hover(|s| s.border_color(rgb(C_BORDER_STRONG)))
+            .child(svg().size(px(15.)).data(icons::UPLOAD).text_color(rgb(C_TEXT)))
+            .child(div().text_size(px(12.5)).child("导入 kubeconfig"));
 
-        let footer_label = match page {
-            Page::Sessions => "新建标签",
-            Page::Connections => "导入 kubeconfig",
-        };
-        let footer_icon = match page {
-            Page::Sessions => icons::PLUS,
-            Page::Connections => icons::UPLOAD,
-        };
         let footer = div()
-            .id("sidebar-footer")
-            .h(px(32.))
+            .h(px(34.))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(6.))
-            .px(px(12.))
+            .gap(px(8.))
+            .px(px(14.))
             .border_t_1()
             .border_color(rgb(C_BORDER))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgba(C_WHITE_HOVER)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if page == Page::Sessions {
-                    this.add_local();
-                }
-                cx.notify();
-            }))
-            .child(
-                svg()
-                    .size(px(12.))
-                    .data(footer_icon)
-                    .text_color(rgb(C_MUTED)),
-            )
+            .child(svg().size(px(15.)).data(icons::SETTINGS).text_color(rgb(C_MUTED)))
+            .child(svg().size(px(14.)).data(icons::LOGS).text_color(rgb(C_GREEN)))
             .child(
                 div()
                     .text_size(px(11.5))
                     .text_color(rgb(C_MUTED))
-                    .child(footer_label),
+                    .child("14/14 Pods · 8/8 Pods"),
             );
 
         div()
@@ -889,6 +998,7 @@ impl Workbench {
             .flex_none()
             .flex()
             .flex_col()
+            .bg(rgb(C_SIDEBAR))
             .border_r_1()
             .border_color(rgb(C_BORDER))
             .child(header)
@@ -896,16 +1006,15 @@ impl Workbench {
             .child(
                 div()
                     .flex_1()
-                    .pt(px(8.))
                     .flex()
                     .flex_col()
-                    .gap(px(0.))
-                    .children(rows),
+                    .gap(px(10.))
+                    .children((0..CONN_CARDS.len()).map(|i| self.conn_card(i, cx))),
             )
+            .child(import)
             .child(footer)
             .into_any_element()
     }
-
     fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let open = self.sidebar_open;
         let epoch = self.sidebar_epoch;
@@ -940,7 +1049,7 @@ impl Workbench {
         let active = i == self.active;
         let color = tab.color.unwrap_or(C_ACCENT);
         let icon: &'static [u8] = match tab.kind {
-            TabKind::Cluster => icons::CLUSTER,
+            TabKind::Cluster => icons::KUBE,
             TabKind::Local => icons::TERMINAL,
             TabKind::Logs => icons::LOGS,
         };
@@ -952,13 +1061,14 @@ impl Workbench {
             .flex()
             .items_center()
             .gap(px(6.))
+            .rounded(px(6.))
             .relative()
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.active = i;
                 cx.notify();
             }))
-            .child(svg().size(px(13.)).data(icon).text_color(rgb(color)))
+            .child(svg().size(px(15.)).data(icon).text_color(rgb(color)))
             .child(
                 div()
                     .text_size(px(12.5))
@@ -978,14 +1088,14 @@ impl Workbench {
         };
 
         let base = if active {
-            base.bg(rgb(C_BG)).child(
+            base.bg(rgb(C_TAB_ACTIVE)).border_1().border_color(rgb(C_BORDER_STRONG)).child(
                 div()
                     .absolute()
-                    .top(px(0.))
+                    .bottom(px(0.))
                     .left(px(0.))
                     .right(px(0.))
                     .h(px(2.))
-                    .bg(rgb(color)),
+                    .bg(rgb(C_ACCENT)),
             )
         } else {
             base.hover(|s| s.bg(rgb(C_TAB_HOVER)))
@@ -1029,6 +1139,8 @@ impl Workbench {
             .flex_none()
             .flex()
             .items_center()
+            .px(px(12.))
+            .gap(px(4.))
             .overflow_hidden()
             .border_b_1()
             .border_color(rgb(C_BORDER))
@@ -1049,16 +1161,23 @@ impl Workbench {
                         this.add_local();
                         cx.notify();
                     }))
-                    .child(
-                        svg()
-                            .size(px(12.))
-                            .data(icons::PLUS)
-                            .text_color(rgb(C_MUTED)),
-                    ),
+                    .child(svg().size(px(13.)).data(icons::PLUS).text_color(rgb(C_MUTED))),
+            )
+            .child(
+                div()
+                    .id("tab-split")
+                    .w(px(28.))
+                    .h(px(28.))
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgba(C_WHITE_HOVER_MORE)))
+                    .child(svg().size(px(15.)).data(icons::SPLIT_RIGHT).text_color(rgb(C_MUTED))),
             )
             .into_any_element()
     }
-
     fn terminal(&self) -> AnyElement {
         let styled =
             StyledText::new(self.scene_text.clone()).with_highlights(self.scene_highlights.clone());
@@ -1067,76 +1186,49 @@ impl Workbench {
             .min_h_0()
             .w_full()
             .overflow_hidden()
-            .pt(px(8.))
-            .px(px(12.))
+            .pt(px(14.))
+            .px(px(16.))
             .font_family("Consolas")
-            .text_size(px(14.))
-            .line_height(px(18.))
+            .text_size(px(15.))
+            .line_height(px(22.))
+            .text_color(rgb(C_TEXT))
             .child(styled)
             .into_any_element()
     }
-
     fn status_bar(&self) -> AnyElement {
-        let tab = self.tabs.get(self.active);
-        let (name, ns, kind, color) = match tab {
-            Some(t) => (
-                t.name.as_str(),
-                t.namespace.clone().unwrap_or_default(),
-                t.kind,
-                t.color.unwrap_or(C_ACCENT),
-            ),
-            None => ("—", String::new(), TabKind::Local, C_ACCENT),
+        let item = |text: &'static str| {
+            div()
+                .text_size(px(11.))
+                .text_color(rgb(0xc3cddd))
+                .child(text)
         };
-        let mut bar = div()
-            .h(px(26.))
+        div()
+            .h(px(STATUS_H))
             .w_full()
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(6.))
-            .px(px(12.))
+            .gap(px(18.))
+            .px(px(18.))
             .border_t_1()
             .border_color(rgb(C_BORDER))
-            .text_size(px(11.))
-            .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(rgb(color)))
-            .child(div().text_color(rgb(C_TEXT)).child(name.to_string()));
-
-        let k = |label: &str| -> AnyElement {
-            div()
-                .text_size(px(10.5))
-                .text_color(rgb(C_FAINT))
-                .child(label.to_string())
-                .into_any_element()
-        };
-        let v = |value: String| -> AnyElement {
-            div()
-                .text_size(px(10.5))
-                .text_color(rgb(C_MUTED))
-                .child(value)
-                .into_any_element()
-        };
-
-        if kind == TabKind::Local {
-            bar = bar.child(k("· shell")).child(v("本机 BusyBox".to_string()));
-        } else {
-            bar = bar
-                .child(k("· ctx"))
-                .child(v("demo-ctx".to_string()))
-                .child(k("· ns"))
-                .child(v(if ns.is_empty() {
-                    "default".to_string()
-                } else {
-                    ns
-                }))
-                .child(k("· kubectl"))
-                .child(v("1.31.6".to_string()));
-        }
-
-        bar.child(div().flex_1())
-            .child(v("1 / 1".to_string()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(rgb(C_GREEN)))
+                    .child(div().text_size(px(11.)).child("Connected: demo-ctx (local)")),
+            )
+            .child(item("Namespace: kube-system"))
+            .child(item("Shell: BusyBox"))
+            .child(item("KBs: v1.31.6"))
+            .child(item("Latency: 12ms"))
+            .child(item("GPUI: 144 FPS"))
+            .child(div().flex_1())
+            .child(item("1/1 Panes"))
             .into_any_element()
     }
-
     fn palette(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut panel = div()
             .id("palette-panel")
@@ -1306,7 +1398,6 @@ impl Render for Workbench {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(self.rail(cx))
                     .child(self.sidebar(cx))
                     .child(
                         div()
