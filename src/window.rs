@@ -1410,6 +1410,12 @@ impl WindowState {
         }
         let content = self.content_rect();
         if !content.contains(point) {
+            // The padded viewport no longer reaches the window edges, so the
+            // left/right/bottom resize bands live outside `content`; without this
+            // check only the top edge (handled above) could resize the window.
+            if let Some(direction) = self.resize_direction(point) {
+                self.start_window_resize(direction);
+            }
             return;
         }
         let gap = self.splitter_px();

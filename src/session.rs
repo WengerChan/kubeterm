@@ -127,7 +127,7 @@ impl Session {
         let namespace_text = identity.namespace.clone().unwrap_or_default();
         env.push((
             "PS1".to_string(),
-            format!("\x1b[38;2;88;166;255m◆ {context_text} ({namespace_text})\x1b[0m $PWD # "),
+            format!("\x1b[38;2;88;166;255m{context_text} ({namespace_text})\x1b[0m $PWD # "),
         ));
         let busybox = config::busybox();
         let home = config::home();
