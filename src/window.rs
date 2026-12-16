@@ -39,7 +39,7 @@ const TAB_ROW_HEIGHT: f32 = 36.0;
 /// hit-test seam (`WindowArea.tab_bar_px`); anything at the top counts.
 pub(crate) const BAR_HEIGHT: f32 = CHROME_HEIGHT + TAB_ROW_HEIGHT;
 /// Width of the sessions + connections sidebar.
-const SIDEBAR_WIDTH: f32 = 236.0;
+const SIDEBAR_WIDTH: f32 = 248.0;
 const FONT_SIZE: f32 = 14.0;
 /// Height of the workspace bottom status strip in logical pixels.
 const STATUS_HEIGHT: f32 = 28.0;
@@ -4751,14 +4751,14 @@ fn paint_chrome(
         Pos2::new(15.0, mid),
         Align2::LEFT_CENTER,
         ">_",
-        FontId::monospace(15.0),
+        FontId::monospace(16.0),
         theme.text,
     );
     painter.text(
-        Pos2::new(prompt.right() + 8.0, mid),
+        Pos2::new(prompt.right() + 7.0, mid),
         Align2::LEFT_CENTER,
         "Kubeterm",
-        FontId::proportional(14.0),
+        FontId::proportional(15.5),
         theme.text,
     );
 
@@ -4895,7 +4895,7 @@ fn paint_chrome(
         }
     }
 
-    let text_font = FontId::proportional(12.5);
+    let text_font = FontId::proportional(13.0);
     let tab_h = 28.0_f32;
     let tab_top = row.top() + (TAB_ROW_HEIGHT - tab_h) / 2.0;
     let mut x = row.left() + 10.0;
@@ -4917,7 +4917,7 @@ fn paint_chrome(
             response.hovered(),
             0.1,
         );
-        let radius = CornerRadius::same(CONTROL_RADIUS);
+        let radius = CornerRadius::same(3);
         painter.rect_filled(
             rect,
             radius,
@@ -4945,6 +4945,13 @@ fn paint_chrome(
             egui::StrokeKind::Inside,
         );
 
+        if is_active {
+            painter.hline(
+                rect.x_range().shrink(1.0),
+                rect.top() + 1.0,
+                Stroke::new(2.0_f32, theme.text),
+            );
+        }
         icons::paint(
             &painter,
             Rect::from_center_size(
@@ -5052,35 +5059,6 @@ struct SidebarActions {
     open_palette: bool,
 }
 
-/// Optional environment hint shown as a tiny quiet caption on a connection card.
-#[derive(Clone, Copy)]
-enum EnvKind {
-    Prod,
-    Staging,
-    Testing,
-}
-
-fn env_kind(connection: &config::Connection) -> Option<EnvKind> {
-    if let Some(env) = connection.file.env.as_deref() {
-        match env.trim().to_ascii_lowercase().as_str() {
-            "prod" | "production" => return Some(EnvKind::Prod),
-            "staging" | "stage" | "stg" => return Some(EnvKind::Staging),
-            "testing" | "test" | "qa" => return Some(EnvKind::Testing),
-            _ => {}
-        }
-    }
-    let name = connection.file.name.to_lowercase();
-    if name.contains("prod") || name.contains("生产") {
-        Some(EnvKind::Prod)
-    } else if name.contains("stag") || name.contains("预发") {
-        Some(EnvKind::Staging)
-    } else if name.contains("test") || name.contains("测试") {
-        Some(EnvKind::Testing)
-    } else {
-        None
-    }
-}
-
 fn sidebar_icon_button(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
@@ -5125,14 +5103,14 @@ fn sidebar_heading(
         Pos2::new(left, cy),
         Align2::LEFT_CENTER,
         title,
-        FontId::proportional(12.0),
-        theme.muted,
+        FontId::proportional(13.0),
+        theme.text,
     );
     painter.text(
         Pos2::new(title_rect.right() + 4.0, cy + 0.5),
         Align2::LEFT_CENTER,
         format!("({count})"),
-        FontId::proportional(11.0),
+        FontId::proportional(11.5),
         theme.faint,
     );
 }
@@ -5280,10 +5258,20 @@ fn paint_sidebar(
                 color_mix(theme.muted, theme.text, hover)
             },
         );
+        let subtitle = if matches!(&chip.kind, TabKind::Cluster) {
+            connections
+                .iter()
+                .find(|c| c.file.name == chip.name)
+                .and_then(|c| config::kubeconfig_details(c).2)
+                .map(|url| format!("Cluster: {url}"))
+                .unwrap_or_else(|| chip.namespace.clone().unwrap_or_default())
+        } else {
+            "local shell".to_string()
+        };
         painter.with_clip_rect(clip).text(
             Pos2::new(row.left() + 34.0, row.top() + 30.0),
             Align2::LEFT_CENTER,
-            chip.namespace.as_deref().unwrap_or("local shell"),
+            subtitle.as_str(),
             FontId::proportional(10.5),
             theme.faint,
         );
@@ -5447,23 +5435,9 @@ fn paint_sidebar(
             Icon::Cluster,
         );
 
-        let env = env_kind(connection).map(|kind| match kind {
-            EnvKind::Prod => "PROD",
-            EnvKind::Staging => "STAGING",
-            EnvKind::Testing => "TESTING",
-        });
-        let env_w = env
-            .map(|label| {
-                painter
-                    .layout_no_wrap(label.to_string(), FontId::proportional(8.5), theme.faint)
-                    .size()
-                    .x
-                    + 8.0
-            })
-            .unwrap_or(0.0);
         let name_clip = Rect::from_min_max(
             Pos2::new(card.left() + 34.0, card.top()),
-            Pos2::new(card.right() - env_w - 8.0, card.top() + 24.0),
+            Pos2::new(card.right() - 8.0, card.top() + 24.0),
         );
         painter.with_clip_rect(name_clip).text(
             Pos2::new(card.left() + 34.0, card.top() + 14.0),
@@ -5472,15 +5446,6 @@ fn paint_sidebar(
             FontId::proportional(12.5),
             theme.text,
         );
-        if let Some(label) = env {
-            painter.text(
-                Pos2::new(card.right() - 9.0, card.top() + 14.0),
-                Align2::RIGHT_CENTER,
-                label,
-                FontId::proportional(8.5),
-                if selected { theme.accent } else { theme.faint },
-            );
-        }
 
         let (context, namespace, server) = config::kubeconfig_details(connection);
         let subtitle = match server {

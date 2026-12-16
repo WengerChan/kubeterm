@@ -81,23 +81,23 @@ impl Theme {
     /// terminal canvas, foreground, cursor and ANSI palette.
     pub fn from_scheme(scheme: &Scheme) -> Theme {
         let rgb8 = |r: u8, g: u8, b: u8| Color32::from_rgb(r, g, b);
-        let accent = rgb8(0x19, 0x71, 0xC2);
+        let accent = rgb8(0x17, 0x18, 0x1A);
         Theme {
             dark: false,
-            window_bg: rgb8(0xF7, 0xF7, 0xF5),
-            bar_bg: rgb8(0xF7, 0xF7, 0xF5),
+            window_bg: rgb8(0xFF, 0xFF, 0xFF),
+            bar_bg: rgb8(0xFF, 0xFF, 0xFF),
             bar_top: rgb8(0xE4, 0xE5, 0xE2),
             surface: rgb8(0xFF, 0xFF, 0xFF),
-            surface_hover: rgb8(0xF0, 0xF1, 0xEF),
-            surface_active: rgb8(0xEC, 0xF4, 0xFB),
+            surface_hover: rgb8(0xF2, 0xF2, 0xEF),
+            surface_active: rgb8(0xF3, 0xF3, 0xF0),
             field_bg: rgb8(0xFF, 0xFF, 0xFF),
-            border: rgb8(0xE0, 0xE2, 0xDE),
-            border_strong: rgb8(0xC4, 0xC8, 0xC3),
-            text: rgb8(0x1E, 0x1E, 0x1E),
-            muted: rgb8(0x62, 0x66, 0x6B),
-            faint: rgb8(0x92, 0x96, 0x9B),
+            border: rgb8(0xDC, 0xDD, 0xD9),
+            border_strong: rgb8(0x9A, 0x9E, 0x98),
+            text: rgb8(0x17, 0x18, 0x1A),
+            muted: rgb8(0x5E, 0x61, 0x66),
+            faint: rgb8(0x97, 0x9B, 0x9F),
             accent,
-            accent_hover: rgb8(0x15, 0x5F, 0xA4),
+            accent_hover: rgb8(0x00, 0x00, 0x00),
             accent_soft: Theme::alpha(accent, 22),
             accent_prompt: accent,
             on_accent: Color32::WHITE,
@@ -114,11 +114,11 @@ impl Theme {
             danger: rgb8(0xC9, 0x37, 0x2C),
             success: rgb8(0x2E, 0x7D, 0x4F),
             warning: rgb8(0x9A, 0x67, 0x00),
-            tab_hover: rgb8(0xEF, 0xF0, 0xEE),
-            tab_active: rgb8(0xEC, 0xF4, 0xFB),
-            tab_close_hot: rgb8(0xDF, 0xE3, 0xE6),
+            tab_hover: rgb8(0xF2, 0xF2, 0xEF),
+            tab_active: rgb8(0xF3, 0xF3, 0xF0),
+            tab_close_hot: rgb8(0xE8, 0xE8, 0xE5),
             status_bg: rgb8(0xFF, 0xFF, 0xFF),
-            divider: rgb8(0xE6, 0xE7, 0xE4),
+            divider: rgb8(0xE1, 0xE2, 0xDE),
             scrollbar_track: rgb8(0xFF, 0xFF, 0xFF),
             scrollbar_thumb: rgb8(0xC9, 0xCC, 0xC8),
             scrollbar_thumb_hover: rgb8(0x8D, 0x92, 0x97),
@@ -255,23 +255,23 @@ mod tests {
         let scheme = crate::schemes::by_id("tokyo-night").unwrap();
         let theme = Theme::from_scheme(&scheme);
         assert!(!theme.dark);
-        assert_eq!(theme.window_bg, Color32::from_rgb(0xF7, 0xF7, 0xF5));
+        assert_eq!(theme.window_bg, Color32::from_rgb(0xFF, 0xFF, 0xFF));
         assert_eq!(theme.surface, Color32::from_rgb(0xFF, 0xFF, 0xFF));
         assert_eq!(theme.terminal_bg, Color32::from_rgb(0xFF, 0xFF, 0xFF));
-        assert_eq!(theme.surface_hover, Color32::from_rgb(0xF0, 0xF1, 0xEF));
-        assert_eq!(theme.surface_active, Color32::from_rgb(0xEC, 0xF4, 0xFB));
+        assert_eq!(theme.surface_hover, Color32::from_rgb(0xF2, 0xF2, 0xEF));
+        assert_eq!(theme.surface_active, Color32::from_rgb(0xF3, 0xF3, 0xF0));
         assert_eq!(theme.field_bg, Color32::from_rgb(0xFF, 0xFF, 0xFF));
-        assert_eq!(theme.border, Color32::from_rgb(0xE0, 0xE2, 0xDE));
-        assert_eq!(theme.border_strong, Color32::from_rgb(0xC4, 0xC8, 0xC3));
-        assert_eq!(theme.text, Color32::from_rgb(0x1E, 0x1E, 0x1E));
-        assert_eq!(theme.muted, Color32::from_rgb(0x62, 0x66, 0x6B));
-        assert_eq!(theme.faint, Color32::from_rgb(0x92, 0x96, 0x9B));
-        assert_eq!(theme.accent, Color32::from_rgb(0x19, 0x71, 0xC2));
-        assert_eq!(theme.tab_active, Color32::from_rgb(0xEC, 0xF4, 0xFB));
-        assert_eq!(theme.divider, Color32::from_rgb(0xE6, 0xE7, 0xE4));
+        assert_eq!(theme.border, Color32::from_rgb(0xDC, 0xDD, 0xD9));
+        assert_eq!(theme.border_strong, Color32::from_rgb(0x9A, 0x9E, 0x98));
+        assert_eq!(theme.text, Color32::from_rgb(0x17, 0x18, 0x1A));
+        assert_eq!(theme.muted, Color32::from_rgb(0x5E, 0x61, 0x66));
+        assert_eq!(theme.faint, Color32::from_rgb(0x97, 0x9B, 0x9F));
+        assert_eq!(theme.accent, Color32::from_rgb(0x17, 0x18, 0x1A));
+        assert_eq!(theme.tab_active, Color32::from_rgb(0xF3, 0xF3, 0xF0));
+        assert_eq!(theme.divider, Color32::from_rgb(0xE1, 0xE2, 0xDE));
         assert_eq!(theme.green_fg, Color32::from_rgb(0x2E, 0x7D, 0x4F));
         assert_eq!(theme.amber_fg, Color32::from_rgb(0x91, 0x5C, 0x00));
-        assert_eq!(theme.blue_fg, Color32::from_rgb(0x19, 0x71, 0xC2));
+        assert_eq!(theme.blue_fg, Color32::from_rgb(0x17, 0x18, 0x1A));
     }
 
     #[test]
