@@ -34,6 +34,9 @@ pub struct ConnectionFile {
     /// Which kubectl version under bin/kubectl; None means the default.
     #[serde(default)]
     pub kubectl: Option<String>,
+    /// Optional environment tag for the sidebar badge: prod / staging / testing.
+    #[serde(default)]
+    pub env: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -627,6 +630,7 @@ pub fn import_kubeconfig(
         context: context.map(str::to_string),
         namespace: namespace.map(str::to_string),
         kubectl: kubectl.map(str::to_string),
+        env: None,
     };
     let toml_text = toml::to_string(&file).map_err(io::Error::other)?;
     fs::write(dir.join("connection.toml"), toml_text)?;
@@ -676,6 +680,7 @@ users: []
                 context: Some("prod".into()),
                 namespace: Some("kube-system".into()),
                 kubectl: None,
+                env: None,
             },
             dir: dir.clone(),
         };
@@ -784,6 +789,7 @@ users: []
                 context: None,
                 namespace: None,
                 kubectl: None,
+                env: None,
             },
             dir: dir.clone(),
         };
@@ -806,6 +812,7 @@ users: []
                 context: None,
                 namespace: None,
                 kubectl: None,
+                env: None,
             },
             dir: dir.clone(),
         };

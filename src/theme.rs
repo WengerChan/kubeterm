@@ -42,7 +42,21 @@ pub struct Theme {
     pub accent: Color32,
     pub accent_hover: Color32,
     pub accent_soft: Color32,
+    pub accent_prompt: Color32,
     pub on_accent: Color32,
+    /// The terminal grid's own surface (design: #11141A), distinct from the
+    /// floating islands' `surface` (#13161D).
+    pub terminal_bg: Color32,
+    // Semantic badge tokens from the design specification.
+    pub green_fg: Color32,
+    pub green_bg: Color32,
+    pub green_bd: Color32,
+    pub amber_fg: Color32,
+    pub amber_bg: Color32,
+    pub amber_bd: Color32,
+    pub blue_fg: Color32,
+    pub blue_bg: Color32,
+    pub blue_bd: Color32,
     pub danger: Color32,
     pub success: Color32,
     pub warning: Color32,
@@ -75,77 +89,57 @@ fn rgb_of(color: Color32) -> [u8; 3] {
 }
 
 impl Theme {
-    /// The palette motty's `paletteFromScheme` produces, extended with the few
-    /// tokens the refined chrome needs. For a dark scheme the ladder climbs from the
-    /// scheme background towards white; a light scheme instead shadows the background.
+    /// The Floating-Island design tokens from
+    /// `docs/gemini_generated/ui_design_specification.md`: one fixed dark chrome
+    /// palette (canvas #0D1015, island #13161D, terminal #11141A, …). The terminal
+    /// ANSI colours and cursor still come from the selected scheme so power users
+    /// can keep their colour scheme for command output.
     pub fn from_scheme(scheme: &Scheme) -> Theme {
-        let background = scheme.background;
-        let foreground = scheme.foreground;
-        let dark = scheme.is_dark();
-        let white = [255u8, 255, 255];
-        let black = [0u8, 0, 0];
-        let towards = |t: f32| mix(background, if dark { white } else { black }, t);
-        // A "well" that goes the other way: darker than the terminal in dark mode,
-        // purer white than the tinted surface in light mode.
-        let well = |t: f32| mix(background, if dark { black } else { white }, t);
-
-        // Unified canvas: the chrome, sidebar and terminal share one ground (the
-        // "quiet precision" workbench rule); depth comes from hairlines and
-        // sunken/elevated controls, not from a stack of tinted bands.
-        let bar_bg = background;
-        let bar_top = towards(0.11);
-        let surface = towards(0.075);
-        let surface_hover = towards(0.12);
-        let surface_active = towards(0.18);
-        let field_bg = well(if dark { 0.14 } else { 0.55 });
-        let border = towards(0.15);
-        let border_strong = towards(0.26);
-        let muted = mix(background, foreground, 0.64);
-        let faint = mix(background, foreground, 0.42);
-
-        let accent_rgb = scheme.ansi[4];
-        let accent = rgb(accent_rgb);
-        let accent_hover = rgb(mix(accent_rgb, if dark { white } else { black }, 0.18));
-        let accent_soft = Theme::alpha(accent, if dark { 40 } else { 30 });
-        let on_accent = if luminance(rgb_of(accent)) > 0.55 {
-            Color32::from_rgb(8, 10, 14)
-        } else {
-            Color32::from_rgb(250, 250, 252)
-        };
+        let rgb8 = |r: u8, g: u8, b: u8| Color32::from_rgb(r, g, b);
+        let accent = rgb8(0x3B, 0x82, 0xF6);
         Theme {
-            dark,
-            window_bg: rgb(background),
-            bar_bg: rgb(bar_bg),
-            bar_top: rgb(bar_top),
-            surface: rgb(surface),
-            surface_hover: rgb(surface_hover),
-            surface_active: rgb(surface_active),
-            field_bg: rgb(field_bg),
-            border: rgb(border),
-            border_strong: rgb(border_strong),
-            text: rgb(foreground),
-            muted: rgb(muted),
-            faint: rgb(faint),
+            dark: true,
+            window_bg: rgb8(0x0D, 0x10, 0x15),
+            bar_bg: rgb8(0x0D, 0x10, 0x15),
+            bar_top: rgb8(0x1F, 0x24, 0x2E),
+            surface: rgb8(0x13, 0x16, 0x1D),
+            surface_hover: rgb8(0x1A, 0x1F, 0x28),
+            surface_active: rgb8(0x1E, 0x23, 0x2D),
+            field_bg: rgb8(0x18, 0x1C, 0x24),
+            border: rgb8(0x24, 0x29, 0x34),
+            border_strong: rgb8(0x2C, 0x33, 0x42),
+            text: rgb8(0xE6, 0xED, 0xF3),
+            muted: rgb8(0x8B, 0x94, 0x9E),
+            faint: rgb8(0x63, 0x6C, 0x78),
             accent,
-            accent_hover,
-            accent_soft,
-            on_accent,
-            danger: rgb(scheme.ansi[1]),
-            success: rgb(scheme.ansi[2]),
-            warning: rgb(scheme.ansi[3]),
-            tab_hover: rgb(towards(0.06)),
-            // The active tab is the terminal background itself: it reads as one
-            // continuous surface with the grid below, like a browser tab.
-            tab_active: rgb(background),
-            tab_close_hot: rgb(towards(0.24)),
-            status_bg: rgb(background),
-            divider: rgb(towards(0.11)),
-            scrollbar_track: rgb(towards(0.02)),
-            scrollbar_thumb: rgb(mix(background, foreground, 0.26)),
-            scrollbar_thumb_hover: rgb(mix(background, foreground, 0.45)),
+            accent_hover: rgb8(0x56, 0x96, 0xF8),
+            accent_soft: Theme::alpha(accent, 40),
+            accent_prompt: rgb8(0x58, 0xA6, 0xFF),
+            on_accent: Color32::WHITE,
+            terminal_bg: rgb8(0x11, 0x14, 0x1A),
+            green_fg: rgb8(0x4A, 0xDE, 0x80),
+            green_bg: rgb8(0x14, 0x30, 0x22),
+            green_bd: rgb8(0x1F, 0x4D, 0x36),
+            amber_fg: rgb8(0xF5, 0x9E, 0x0B),
+            amber_bg: rgb8(0x30, 0x24, 0x13),
+            amber_bd: rgb8(0x52, 0x3B, 0x1B),
+            blue_fg: rgb8(0x60, 0xA5, 0xFA),
+            blue_bg: rgb8(0x15, 0x28, 0x42),
+            blue_bd: rgb8(0x22, 0x41, 0x6B),
+            danger: rgb8(0xE5, 0x48, 0x4D),
+            success: rgb8(0x4A, 0xDE, 0x80),
+            warning: rgb8(0xF5, 0x9E, 0x0B),
+            tab_hover: rgb8(0x1A, 0x1F, 0x28),
+            tab_active: rgb8(0x1E, 0x23, 0x2D),
+            tab_close_hot: rgb8(0x2C, 0x33, 0x42),
+            status_bg: rgb8(0x13, 0x16, 0x1D),
+            divider: rgb8(0x1F, 0x24, 0x2E),
+            scrollbar_track: rgb8(0x11, 0x14, 0x1A),
+            scrollbar_thumb: rgb8(0x2C, 0x33, 0x42),
+            scrollbar_thumb_hover: rgb8(0x3E, 0x4A, 0x5E),
             term: TermPalette {
-                background,
-                foreground,
+                background: [0x11, 0x14, 0x1A],
+                foreground: [0xE6, 0xED, 0xF3],
                 cursor: scheme.cursor,
                 ansi: scheme.ansi,
             },
@@ -281,43 +275,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chrome_is_derived_from_the_scheme_background() {
+    fn chrome_uses_the_floating_island_design_tokens() {
         let scheme = crate::schemes::by_id("tokyo-night").unwrap();
         let theme = Theme::from_scheme(&scheme);
         assert!(theme.dark);
-        assert_eq!(theme.window_bg, rgb(scheme.background));
-        // The workbench sits on one unified ground; only hover lifts a tab.
-        assert_eq!(theme.bar_bg, theme.window_bg);
-        assert_eq!(theme.status_bg, theme.window_bg);
-        assert!(luminance(rgb_of(theme.tab_hover)) > luminance(rgb_of(theme.window_bg)));
-        assert_eq!(theme.tab_active, theme.window_bg);
-        // dialogs float above the canvas, controls above dialogs
-        assert!(luminance(rgb_of(theme.surface)) > luminance(rgb_of(theme.window_bg)));
-        assert!(luminance(rgb_of(theme.surface_hover)) > luminance(rgb_of(theme.surface)));
-        // the terminal paints the scheme itself, not a hard-coded palette
-        assert_eq!(theme.term.background, scheme.background);
-        assert_eq!(theme.term.ansi[4], scheme.ansi[4]);
+        assert_eq!(theme.window_bg, Color32::from_rgb(0x0D, 0x10, 0x15));
+        assert_eq!(theme.surface, Color32::from_rgb(0x13, 0x16, 0x1D));
+        assert_eq!(theme.terminal_bg, Color32::from_rgb(0x11, 0x14, 0x1A));
+        assert_eq!(theme.surface_hover, Color32::from_rgb(0x1A, 0x1F, 0x28));
+        assert_eq!(theme.surface_active, Color32::from_rgb(0x1E, 0x23, 0x2D));
+        assert_eq!(theme.field_bg, Color32::from_rgb(0x18, 0x1C, 0x24));
+        assert_eq!(theme.border, Color32::from_rgb(0x24, 0x29, 0x34));
+        assert_eq!(theme.border_strong, Color32::from_rgb(0x2C, 0x33, 0x42));
+        assert_eq!(theme.text, Color32::from_rgb(0xE6, 0xED, 0xF3));
+        assert_eq!(theme.muted, Color32::from_rgb(0x8B, 0x94, 0x9E));
+        assert_eq!(theme.faint, Color32::from_rgb(0x63, 0x6C, 0x78));
+        assert_eq!(theme.accent, Color32::from_rgb(0x3B, 0x82, 0xF6));
+        assert_eq!(theme.tab_active, Color32::from_rgb(0x1E, 0x23, 0x2D));
+        assert_eq!(theme.divider, Color32::from_rgb(0x1F, 0x24, 0x2E));
+        assert_eq!(theme.green_fg, Color32::from_rgb(0x4A, 0xDE, 0x80));
+        assert_eq!(theme.amber_fg, Color32::from_rgb(0xF5, 0x9E, 0x0B));
+        assert_eq!(theme.blue_fg, Color32::from_rgb(0x60, 0xA5, 0xFA));
     }
 
     #[test]
-    fn a_light_scheme_gives_a_light_theme() {
-        let scheme = crate::schemes::by_id("github-light").unwrap();
+    fn terminal_colours_still_come_from_the_scheme() {
+        let scheme = crate::schemes::by_id("dracula").unwrap();
         let theme = Theme::from_scheme(&scheme);
-        assert!(!theme.dark);
-        assert!(luminance(rgb_of(theme.window_bg)) > 0.8);
-        assert!(luminance(rgb_of(theme.text)) < 0.3);
-        // light chrome shares the terminal ground too
-        assert_eq!(theme.bar_bg, theme.window_bg);
+        assert_eq!(theme.term.ansi, scheme.ansi);
+        assert_eq!(theme.term.cursor, scheme.cursor);
+        // the grid surface is the design's terminal token, not the scheme bg
+        assert_eq!(theme.term.background, [0x11, 0x14, 0x1A]);
+        assert_eq!(theme.term.foreground, [0xE6, 0xED, 0xF3]);
     }
 
     #[test]
-    fn every_builtin_scheme_derives_a_theme() {
+    fn every_builtin_scheme_gives_the_same_chrome() {
+        let first = Theme::from_scheme(&crate::schemes::builtin()[0]);
         for scheme in crate::schemes::builtin() {
             let theme = Theme::from_scheme(&scheme);
-            assert_eq!(theme.dark, scheme.is_dark());
+            assert_eq!(theme.window_bg, first.window_bg);
+            assert_eq!(theme.accent, first.accent);
             assert_eq!(theme.term.ansi, scheme.ansi);
-            assert_eq!(theme.tab_active, theme.window_bg);
-            assert_ne!(theme.accent, theme.surface);
         }
     }
 }

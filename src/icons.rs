@@ -27,6 +27,10 @@ pub enum Icon {
     Keyboard,
     Alert,
     Info,
+    Refresh,
+    Sort,
+    More,
+    ChevronDown,
 }
 
 /// Paint `icon` centred in `rect`, using at most a square of its short side.
@@ -149,6 +153,31 @@ pub fn paint(painter: &egui::Painter, rect: Rect, color: Color32, icon: Icon) {
         Icon::Sidebar => {
             poly(&[(-0.66, -0.52), (0.66, -0.52), (0.66, 0.52), (-0.66, 0.52)]);
             line(&[(-0.18, -0.52), (-0.18, 0.52)]);
+        }
+        Icon::Refresh => {
+            // an open ring with an arrow head on the upper right
+            let points: Vec<Pos2> = (0..=24)
+                .map(|i| {
+                    let a = -2.7 + i as f32 / 24.0 * 4.9;
+                    p(a.cos() * 0.5, a.sin() * 0.5)
+                })
+                .collect();
+            painter.add(Shape::line(points, stroke));
+            line(&[(0.2, -0.56), (0.56, -0.34), (0.28, -0.12)]);
+        }
+        Icon::Sort => {
+            line(&[(-0.3, 0.4), (-0.3, -0.36)]);
+            line(&[(-0.52, -0.14), (-0.3, -0.38), (-0.08, -0.14)]);
+            line(&[(0.3, -0.4), (0.3, 0.36)]);
+            line(&[(0.08, 0.14), (0.3, 0.38), (0.52, 0.14)]);
+        }
+        Icon::More => {
+            dot(-0.42, 0.0, 0.085);
+            dot(0.0, 0.0, 0.085);
+            dot(0.42, 0.0, 0.085);
+        }
+        Icon::ChevronDown => {
+            line(&[(-0.42, -0.18), (0.0, 0.24), (0.42, -0.18)]);
         }
     }
 }
