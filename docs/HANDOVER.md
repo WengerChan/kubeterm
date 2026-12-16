@@ -144,6 +144,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
   - **终端**：输入输出（`echo MIN-OK; uname -a`）、连按 5 次回车、`seq 1 120` + 滚轮回滚与滚动条、鼠标选区 + Ctrl+Shift+C（剪贴板拿回 3 行原文）、Ctrl+Shift+V 粘贴并执行、`kubectl version --client`（v1.31.6 / Kustomize v5.4.2）、`exit` 关 tab 并切到前一个 tab。
   - **持久化 / 单实例**：重启恢复 3 个 tab + 最大化状态；重复启动第二个进程立即退出（单实例）；`kubeterm.exe --open demo` 在已有实例打开 demo tab。
   - **修复的 bug**：`47bd925` ① `content_rect()` 有 12/10 padding 后，窗口左/右/下 5px 的 resize 带落在 content 之外，`mouse_pressed` 的 `!content.contains(point) → return` 让 `resize_direction` 永远到不了（只剩上边缘能 resize）→ 在 early-return 里也调 `resize_direction`；四边 resize 重新验证通过。② 集群 PS1 的 `◆` 前缀在用户字体 `consola.ttf` 下是豆腐块 → 去掉 `◆`，保留 accent 色 `ctx (ns) $PWD # `。
+  - **追加回归（同一次 2016 测试）**：Ctrl+Shift+T 新建 local tab → Ctrl+Shift+D 分屏；拖分隔线（840→600）比例生效；Ctrl+Tab 回绕切 tab；`seq 1 80` + Shift+PgUp 翻一页；滚轮在侧栏不误滚终端；多窗口拖标签（拖出到桌面 → 新窗口 Sessions(1)，再拖回 tab 条 → 合并 Sessions(5)，源窗口关闭）；Alt+F4 退出（进程 0）→ 计划任务重启恢复 5 个 tab 与窗口状态。本机 `cargo test` 73 通过、`cargo check --target x86_64-pc-windows-msvc` 通过。
   - 测试脚本里注意：Windows PowerShell 5.1 读 UTF-8 无 BOM 的 .ps1 会把中文当 ANSI 读坏（用 `[char]0xXXXX` 构造中文字符）；WScript.SendKeys 打字母会被微软拼音当成拼音组合（egui TextEdit 里显示 `ku'be` preedit，属正常 IME，不是 bug；用剪贴板 Ctrl+V 测过滤）。
 
 ## 已修过的坑（避免重踩）
