@@ -121,6 +121,13 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
   - **实测**（Server 2016 RDP，会话 2，1440×900，100%）：frameless 启动成功（无白标题栏）；侧栏 `+` → 新建标签 → 本地终端 tab（会话 2、状态条 `local · shell 本机 BusyBox`）；rail 切连接页 → 点连接 → 新 tab；sidebar toggle 收起后终端铺满（`content_rect` 重排）；`Ctrl+Shift+B` 切回；pill 点击 / `Ctrl+Shift+P` 打开命令面板（需窗口有焦点）；剪贴板粘「设置」→ 过滤 → Enter 打开设置 modal → Esc；双击 chrome 最大化（1440×860 work area）→ caption 还原；拖 chrome 移动窗口；拖右边缘改宽（1280→1380）— 边缘 resize 生效。测试里一度看到的右侧白竖条经 WindowFromPoint 查明是 test 机上的 Explorer 窗口（title=`kubeterm`）从窗口右侧露出，与本程序无关（`WS_CAPTION` 实验也复现过：去掉 caption 后窗口被移动遮住它，条就"消失"）。
   - 新增 palette 过滤单测（72 个测试）；`cargo check --target x86_64-pc-windows-msvc` 通过；截图 `docs/screenshots/2026-12-15-ui-workbench-*.png`（headless）与 `docs/screenshots/2026-12-15-ui-workbench-win-*.png`（RDP 实测）。中间被否的 v2 设计稿是 commit `d72edca`，未部署。
 
+- **Floating-Island UI（2026-12-16，D28，`b7546f8`）**：按 `docs/gemini_generated/` 的设计规范实现，并在 Server 2016 RDP 实测：
+  - 设计 token 落地为固定 chrome 色板（canvas #0D1015 / island #13161D / terminal #11141A / input #181C24 / hover #1A1F28 / selected #1E232D / border #242934、#2C3342 / text #E6EDF3、#8B949E、#636C78 / accent #3B82F6）；终端 ANSI 仍用配置的 scheme。
+  - 几何：窗口 pad 8 + gutter 6；36px 标题栏（品牌 + 4 个布局按钮：侧栏/左右分屏/上下分屏/命令面板 + caption，中间命令 pill 去掉）；46px 活动栏岛（3×20 accent 指示条）；250px 连接侧栏岛（「连接 (N)」、+ 刷新 排序 … 四个 ghost 按钮、30px 过滤框「过滤连接... (Ctrl+F)」，Ctrl+F 聚焦过滤框；3 行连接卡片：chevron + K8s 图标 + 名称 + Prod/Staging/Testing 徽章，ctx·ns 行，kubectl 行）；tab 行在终端岛上（active=bg_selected+2px accent 顶条，非活动间竖分隔线，右侧 + / split / …）；底部 28px workspace 状态岛（● Connected: ctx · Shell: busybox sh · K8s: x · ns: … · 右 UTF-8 · Ln,Col · pane i/n）。
+  - `connection.toml` 新增可选 `env = "prod|staging|testing"`（没有时按名字里的 生产/prod、预发/stag、测试/test 推断）。每 pane 状态条移除，由 workspace 状态岛替代（焦点 pane 的信息）。
+  - 实测：主界面、Ctrl+Shift+D 分屏（焦点圆角框 + pane 2/2）、`echo ISLAND-OK; uname -a` 输入输出、env=prod 后卡片出现 Prod 徽章。截图 `docs/screenshots/2026-12-16-island-main.png` / `-split.png` / `-badge.png` / `-preview.png`。
+  - 备注：此提交先在 `gpui-workbench` 分支产生（a0d1b4f），由于 CI 只在 main 触发，cherry-pick 回 main 为 `b7546f8`；`gpui-workbench` 上的 GPUI 预览未并入 main。
+
 ## 已修过的坑（避免重踩）
 
 - 渲染必须走 `grid.display_iter()`；直接 `grid[Line(i)]` 忽略 scroll 偏移。注意 `display_iter()` 给的 `point.line` 是真实网格行（回滚区为负数），视口行 = `line + display_offset`；旧 `Terminal::snapshot` 直接把 line 当行号并丢掉负数行，导致滚轮/滚动条回滚后画面不对，已在 `4c03d50` 修正。
