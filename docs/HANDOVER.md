@@ -14,7 +14,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 | 设计决策 D1–D27 | 已确认，见 `design.md` |
 | UI 全面升级（D26） | ✅ 已实现 + Server 2016 RDP 实测（`b31650a`）：新 tab 条 / 状态条 / 图标 / 圆角分屏与滚动条 / 五个 modal（新建标签、导入、日志、设置、快捷键）/ 程序化窗口图标；修了终端 BGRA 通道交换。截图 `docs/screenshots/2026-12-15-ui-redesign-*.png` |
 | UI 工作台重构（D27） | ✅ 已实现 + Server 2016 RDP 实测（`e94a1fd`）：无边框内嵌标题栏 + 自绘 caption、44px activity rail、248px 会话/连接侧栏、统一画布主题、命令面板 Ctrl+Shift+P、边拖窗口 resize / 双击最大化。截图 `docs/screenshots/2026-12-15-ui-workbench-*.png` / `-win-*.png` |
-| UI 极简 Paper（D29） | ✅ 本机实现 + headless 设计稿（2026-12-16）：按 `docs/ui/kubeterm-简约版.svg` 做纸白极简版，去掉 rail/浮动岛，Sessions/Connections 上下堆叠，蓝边选中，默认终端 scheme 改 `github-light`；`cargo test` 73 项通过。⏳ Server 2016 RDP 尚未复测。截图 `docs/screenshots/2026-12-16-minimal-*.png`，说明 `docs/ui/README.md` |
+| UI 极简 Paper（D29） | ✅ 本机实现 + headless 设计稿（2026-12-16）：按 `docs/ui/kubeterm-简约版.svg` 做纸白极简版，去掉 rail/浮动岛，Sessions/Connections 上下堆叠，蓝边选中，默认终端 scheme 改 `github-light`；`cargo test` 73 项通过。✅ Server 2016 RDP 全量复测（`eede629` + `47bd925`，见下）。截图 `docs/screenshots/2026-12-16-minimal-2016-*.png`，说明 `docs/ui/README.md` |
 | P1 VT 解析 | ✅ 通过 |
 | P2 winpty 真 TTY | ✅ 在 Server 2016 build 14393 上通过（含 session 0） |
 | P3 渲染性能 | ✅ 通过：CPU 光栅 + 终端画布，60fps 刷屏 CPU 43% |
@@ -136,6 +136,15 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
   - **弹窗**：沿用现有新建标签/导入/日志/设置/快捷键/命令面板结构，统一收到 Paper 样式（6px 圆角、较小图标块、48 alpha 遮罩、较少的圆角），主题配色卡仍显示各 scheme 的终端底色并注明“配色只作用于终端画布；界面保持 Paper 浅色主题”。
   - **预览**：`KUBETERM_UI_PREVIEW=1 cargo test preview::render_ui_preview_when_asked -- --nocapture` 已改成新布局；新生成 `01-main`, `02-split`, `03-new-tab`, `04-import`, `05-logs`, `06-08-settings-*`, `09-help`, `10-main-tokyo-night`, `11-app-icon`, `12-palette`, `13-palette-search`。`docs/screenshots/2026-12-16-minimal-*.png` 由 headless 渲染转换（非 RDP 截图）。
   - **验证**：本机 `cargo test` 73 项通过（含新增 `kubeconfig_server` 单测、theme token 测试更新、palette filter）；本机 `cargo fmt` 完成。**未做** Server 2016 RDP 实机验证；Windows 真实窗口/拖拽/DPI 待复核。说明见 `docs/ui/README.md`。
+
+
+- **极简 Paper UI — Server 2016 全量回归（2026-12-16，`eede629` → `47bd925`）**：按用户要求，极简版会话交付后在 2016 RDP 上做全功能测试并修复发现的 bug。
+  - **UI / 窗口**：主界面、最大/还原（双击标题栏）、拖标题栏移动、四边 resize（修复后左/右/下均验证）、标题栏 caption；Ctrl+Shift+B 收起/展开侧栏；tab 切换、`+` 新建标签对话框（本地终端）、Ctrl+Shift+W 关 tab、Ctrl+Shift+D 左右分屏、Ctrl+Shift+← 焦点切换、Ctrl+Shift+Q 关 pane（状态栏 `pane i/n`）；Tab 条 `…` 打开命令面板。
+  - **弹窗**：设置（外观/kubectl/终端与网络三个 tab，终端配色切 Dracula → 保存 → 重启生效，UI 仍 Paper 浅色；改回 `github-light`）；Ctrl+Shift+P 命令面板 + 过滤（Ctrl+V `kube` 过滤正常）；导入 kubeconfig；日志面板（demo 的 ca.crt 缺失时显示真实错误）；快捷键与手势帮助；Esc / 点遮罩关闭。
+  - **终端**：输入输出（`echo MIN-OK; uname -a`）、连按 5 次回车、`seq 1 120` + 滚轮回滚与滚动条、鼠标选区 + Ctrl+Shift+C（剪贴板拿回 3 行原文）、Ctrl+Shift+V 粘贴并执行、`kubectl version --client`（v1.31.6 / Kustomize v5.4.2）、`exit` 关 tab 并切到前一个 tab。
+  - **持久化 / 单实例**：重启恢复 3 个 tab + 最大化状态；重复启动第二个进程立即退出（单实例）；`kubeterm.exe --open demo` 在已有实例打开 demo tab。
+  - **修复的 bug**：`47bd925` ① `content_rect()` 有 12/10 padding 后，窗口左/右/下 5px 的 resize 带落在 content 之外，`mouse_pressed` 的 `!content.contains(point) → return` 让 `resize_direction` 永远到不了（只剩上边缘能 resize）→ 在 early-return 里也调 `resize_direction`；四边 resize 重新验证通过。② 集群 PS1 的 `◆` 前缀在用户字体 `consola.ttf` 下是豆腐块 → 去掉 `◆`，保留 accent 色 `ctx (ns) $PWD # `。
+  - 测试脚本里注意：Windows PowerShell 5.1 读 UTF-8 无 BOM 的 .ps1 会把中文当 ANSI 读坏（用 `[char]0xXXXX` 构造中文字符）；WScript.SendKeys 打字母会被微软拼音当成拼音组合（egui TextEdit 里显示 `ku'be` preedit，属正常 IME，不是 bug；用剪贴板 Ctrl+V 测过滤）。
 
 ## 已修过的坑（避免重踩）
 
