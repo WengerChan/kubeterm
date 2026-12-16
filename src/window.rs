@@ -5933,14 +5933,13 @@ fn paint_sidebar(
                 // Row 3: quiet metadata (the telemetry slot; kubectl version is what
                 // kubeterm knows without a live cluster probe).
                 let row3_cy = card.top() + 61.0;
-                let meta = format!(
-                    "kubectl {}",
-                    connection
-                        .file
-                        .kubectl
-                        .clone()
-                        .unwrap_or_else(|| "default".into())
-                );
+                let meta = {
+                    let kubectl_path = config::kubectl_for(connection.file.kubectl.as_deref());
+                    match config::kubectl_version(&kubectl_path) {
+                        Some(version) => format!("kubectl {version}"),
+                        None => "kubectl —".to_string(),
+                    }
+                };
                 painter.with_clip_rect(card).text(
                     Pos2::new(card.left() + 30.0, row3_cy),
                     Align2::LEFT_CENTER,

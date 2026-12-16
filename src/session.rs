@@ -115,7 +115,20 @@ impl Session {
             kubectl,
             color: connection.file.color.clone(),
         };
-        let env = config::session_env(Some(&derived), Some(&kubectl_path));
+        let mut env = config::session_env(Some(&derived), Some(&kubectl_path));
+        // Design prompt prefix: a diamond marker + the pinned context/namespace in
+        // accent_prompt (#58A6FF), then the working directory in the default colour.
+        // BusyBox ash expands $PWD in PS1 (it does not understand \w); the colour
+        // is a literal ESC sequence in the environment value.
+        let context_text = identity
+            .context
+            .clone()
+            .unwrap_or_else(|| identity.name.clone());
+        let namespace_text = identity.namespace.clone().unwrap_or_default();
+        env.push((
+            "PS1".to_string(),
+            format!("\x1b[38;2;88;166;255m◆ {context_text} ({namespace_text})\x1b[0m $PWD # "),
+        ));
         let busybox = config::busybox();
         let home = config::home();
         Self::spawn(
