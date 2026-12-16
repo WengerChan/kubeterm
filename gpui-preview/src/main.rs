@@ -41,6 +41,16 @@ const C_ORANGE: u32 = 0xff9e64;
 const C_DANGER: u32 = 0xf7768e;
 const C_WARNING: u32 = 0xe0af68;
 
+// Compact workbench chrome (2026-12-16 feedback: slimmer top bar / sidebar).
+const CHROME_H: f32 = 34.;
+const TAB_STRIP_H: f32 = 32.;
+const RAIL_W: f32 = 40.;
+const SIDEBAR_W: f32 = 216.;
+const SIDEBAR_HEADER_H: f32 = 32.;
+const CHROME_SIDE: f32 = 160.;
+const CAPTION_W: f32 = 40.;
+const SIDEBAR_TOGGLE_W: f32 = 30.;
+
 const SCENE: &str = "\x1b[38;2;122;162;247m~\x1b[0m # kubectl get pods -n kube-system\nNAME                               READY   STATUS    RESTARTS   AGE\n\x1b[38;2;125;207;255mcoredns-6f6b679f8f-4t8lq\x1b[0m           1/1     \x1b[38;2;158;206;106mRunning\x1b[0m   0          18d\n\x1b[38;2;125;207;255metcd-demo-control-plane\x1b[0m            1/1     \x1b[38;2;158;206;106mRunning\x1b[0m   0          18d\n\x1b[38;2;125;207;255mkube-apiserver-demo-control-plane\x1b[0m  1/1     \x1b[38;2;158;206;106mRunning\x1b[0m   0          18d\n\x1b[38;2;125;207;255mkube-controller-manager-demo\x1b[0m       1/1     \x1b[38;2;158;206;106mRunning\x1b[0m   0          18d\nkube-scheduler-demo                1/1     \x1b[38;2;224;175;104mRunning\x1b[0m   0          18d\n\n\x1b[38;2;122;162;247m~\x1b[0m # kubectl get nodes\nNAME                 STATUS   ROLES           AGE   VERSION\ndemo-control-plane   \x1b[38;2;158;206;106mReady\x1b[0m    control-plane   18d   v1.31.6\ndemo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d   v1.31.6\n\n\x1b[38;2;122;162;247m~\x1b[0m # \n";
 
 const CONNECTIONS: [ConnSpec; 3] = [
@@ -342,13 +352,13 @@ fn caption_button(
 ) -> AnyElement {
     let base = div()
         .id(id)
-        .w(px(46.))
+        .w(px(CAPTION_W))
         .h_full()
         .flex()
         .justify_center()
         .items_center()
         .window_control_area(area)
-        .child(svg().size(px(12.)).data(icon).text_color(rgb(0x9aa0bd)));
+        .child(svg().size(px(15.)).data(icon).text_color(rgb(C_TEXT)));
     if close {
         base.hover(|s| s.bg(rgba(0xf7768edd))).into_any_element()
     } else {
@@ -388,12 +398,12 @@ impl Workbench {
 
         let brand = div()
             .id("titlebar-brand")
-            .w(px(176.))
+            .w(px(CHROME_SIDE))
             .h_full()
             .flex()
             .items_center()
-            .gap(px(8.))
-            .pl(px(12.))
+            .gap(px(6.))
+            .pl(px(10.))
             .window_control_area(WindowControlArea::Drag)
             .child(
                 div()
@@ -496,7 +506,7 @@ impl Workbench {
 
         let toggle = div()
             .id("sidebar-toggle")
-            .w(px(36.))
+            .w(px(SIDEBAR_TOGGLE_W))
             .h_full()
             .flex()
             .justify_center()
@@ -515,7 +525,7 @@ impl Workbench {
             );
 
         let right = div()
-            .w(px(176.))
+            .w(px(CHROME_SIDE))
             .h_full()
             .flex()
             .items_center()
@@ -546,7 +556,7 @@ impl Workbench {
             ));
 
         div()
-            .h(px(40.))
+            .h(px(CHROME_H))
             .w_full()
             .flex()
             .items_center()
@@ -584,7 +594,7 @@ impl Workbench {
         };
 
         div()
-            .w(px(44.))
+            .w(px(RAIL_W))
             .h_full()
             .flex_none()
             .flex()
@@ -755,7 +765,7 @@ impl Workbench {
         };
 
         let header = div()
-            .h(px(36.))
+            .h(px(SIDEBAR_HEADER_H))
             .flex_none()
             .flex()
             .items_center()
@@ -874,7 +884,7 @@ impl Workbench {
             );
 
         div()
-            .w(px(248.))
+            .w(px(SIDEBAR_W))
             .h_full()
             .flex_none()
             .flex()
@@ -899,9 +909,9 @@ impl Workbench {
     fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let open = self.sidebar_open;
         let epoch = self.sidebar_epoch;
-        let width_now = if open { 248. } else { 0. };
+        let width_now = if open { SIDEBAR_W } else { 0. };
         let inner = div()
-            .w(px(248.))
+            .w(px(SIDEBAR_W))
             .h_full()
             .flex_none()
             .flex()
@@ -919,7 +929,7 @@ impl Workbench {
                 Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
                 move |el, delta| {
                     let t = if open { delta } else { 1.0 - delta };
-                    el.w(px(248.0 * t))
+                    el.w(px(SIDEBAR_W * t))
                 },
             )
             .into_any_element()
@@ -1014,7 +1024,7 @@ impl Workbench {
 
     fn tab_strip(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
-            .h(px(36.))
+            .h(px(TAB_STRIP_H))
             .w_full()
             .flex_none()
             .flex()
