@@ -1,0 +1,86 @@
+[1m[92m   Compiling[0m kubeterm v0.1.0 (D:\a\kubeterm\kubeterm)
+[1m[93mwarning[0m[1m[97m: associated functions `cell_size` and `new` are never used[0m
+  [1m[96m--> [0msrc\canvas.rs:59:12
+   [1m[96m|[0m
+[1m[96m34[0m [1m[96m|[0m impl Canvas {
+   [1m[96m|[0m [1m[96m-----------[0m [1m[96massociated functions in this implementation[0m
+[1m[96m...[0m
+[1m[96m59[0m [1m[96m|[0m     pub fn cell_size(font: &[u8], px: f32) -> (usize, usize) {
+   [1m[96m|[0m            [1m[93m^^^^^^^^^[0m
+[1m[96m...[0m
+[1m[96m64[0m [1m[96m|[0m     pub fn new(
+   [1m[96m|[0m            [1m[93m^^^[0m
+   [1m[96m|[0m
+   [1m[96m= [0m[1m[97mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+[1m[93mwarning[0m[1m[97m: method `contains` is never used[0m
+   [1m[96m--> [0msrc\layout.rs:126:12
+    [1m[96m|[0m
+[1m[96m 42[0m [1m[96m|[0m impl Layout {
+    [1m[96m|[0m [1m[96m-----------[0m [1m[96mmethod in this implementation[0m
+[1m[96m...[0m
+[1m[96m126[0m [1m[96m|[0m     pub fn contains(&self, pane: u64) -> bool {
+    [1m[96m|[0m            [1m[93m^^^^^^^^[0m
+
+[1m[93mwarning[0m[1m[97m: method `ratio_at` is never used[0m
+   [1m[96m--> [0msrc\layout.rs:197:12
+    [1m[96m|[0m
+[1m[96m195[0m [1m[96m|[0m impl DividerGeometry {
+    [1m[96m|[0m [1m[96m--------------------[0m [1m[96mmethod in this implementation[0m
+[1m[96m196[0m [1m[96m|[0m     /// The split ratio a pointer position at `point` would give.
+[1m[96m197[0m [1m[96m|[0m     pub fn ratio_at(&self, point: Point) -> f32 {
+    [1m[96m|[0m            [1m[93m^^^^^^^^[0m
+
+[1m[93mwarning[0m[1m[97m: constant `INFINITE` is never used[0m
+  [1m[96m--> [0msrc\pty\winpty.rs:27:7
+   [1m[96m|[0m
+[1m[96m27[0m [1m[96m|[0m const INFINITE: u32 = 0xFFFF_FFFF;
+   [1m[96m|[0m       [1m[93m^^^^^^^^[0m
+
+[1m[93mwarning[0m[1m[97m: method `cursor_visible` is never used[0m
+   [1m[96m--> [0msrc\term.rs:250:12
+    [1m[96m|[0m
+[1m[96m 71[0m [1m[96m|[0m impl Terminal {
+    [1m[96m|[0m [1m[96m-------------[0m [1m[96mmethod in this implementation[0m
+[1m[96m...[0m
+[1m[96m250[0m [1m[96m|[0m     pub fn cursor_visible(&self) -> bool {
+    [1m[96m|[0m            [1m[93m^^^^^^^^^^^^^^[0m
+
+[1m[93mwarning[0m[1m[97m: multiple fields are never read[0m
+  [1m[96m--> [0msrc\theme.rs:31:9
+   [1m[96m|[0m
+[1m[96m24[0m [1m[96m|[0m pub struct Theme {
+   [1m[96m|[0m            [1m[96m-----[0m [1m[96mfields in this struct[0m
+[1m[96m...[0m
+[1m[96m31[0m [1m[96m|[0m     pub bar_top: Color32,
+   [1m[96m|[0m         [1m[93m^^^^^^^[0m
+[1m[96m...[0m
+[1m[96m44[0m [1m[96m|[0m     pub accent_prompt: Color32,
+   [1m[96m|[0m         [1m[93m^^^^^^^^^^^^^[0m
+[1m[96m...[0m
+[1m[96m50[0m [1m[96m|[0m     pub green_fg: Color32,
+   [1m[96m|[0m         [1m[93m^^^^^^^^[0m
+[1m[96m51[0m [1m[96m|[0m     pub green_bg: Color32,
+   [1m[96m|[0m         [1m[93m^^^^^^^^[0m
+[1m[96m52[0m [1m[96m|[0m     pub green_bd: Color32,
+   [1m[96m|[0m         [1m[93m^^^^^^^^[0m
+[1m[96m53[0m [1m[96m|[0m     pub amber_fg: Color32,
+   [1m[96m|[0m         [1m[93m^^^^^^^^[0m
+[1m[96m54[0m [1m[96m|[0m     pub amber_bg: Color32,
+   [1m[96m|[0m         [1m[93m^^^^^^^^[0m
+[1m[96m55[0m [1m[96m|[0m     pub amber_bd: Color32,
+   [1m[96m|[0m         [1m[93m^^^^^^^^[0m
+[1m[96m56[0m [1m[96m|[0m     pub blue_fg: Color32,
+   [1m[96m|[0m         [1m[93m^^^^^^^[0m
+[1m[96m57[0m [1m[96m|[0m     pub blue_bg: Color32,
+   [1m[96m|[0m         [1m[93m^^^^^^^[0m
+[1m[96m58[0m [1m[96m|[0m     pub blue_bd: Color32,
+   [1m[96m|[0m         [1m[93m^^^^^^^[0m
+[1m[96m...[0m
+[1m[96m62[0m [1m[96m|[0m     pub tab_hover: Color32,
+   [1m[96m|[0m         [1m[93m^^^^^^^^^[0m
+   [1m[96m|[0m
+   [1m[96m= [0m[1m[97mnote[0m: `Theme` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+[1m[93mwarning[0m: `kubeterm` (bin "kubeterm") generated 6 warnings
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 11.66s
