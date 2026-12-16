@@ -72,7 +72,7 @@ KUBETERM_UI_PREVIEW=1 cargo test preview::render_ui_preview_when_asked -- --noca
 
 ## 6. 验证状态
 
-- 机 `cargo test`：73 个测试全部通过；`cargo fmt` 已格式化。
+- 本机 `cargo test`：73 个测试全部通过；`cargo fmt` 已格式化。
 - 2026-12-16 按线框再收口：白底 + 墨黑 accent（去掉蓝 accent / 彩色 env 徽章）、Sessions 副标题 `Cluster: <server>`、tab 方框 + 2px 顶部墨线、`>_ Kubeterm` 字标 15.5；Server 2016 实机截图 `docs/screenshots/2026-12-16-minimal-wireframe-2016.png`。
 - 本机 `KUBETERM_UI_PREVIEW=1 ...`：上述设计稿已重新生成。
 - **尚未**在 Server 2016 RDP 会话中做实机验证；这一版的真实窗口拖动、缩放、分屏与对话框仍需在 Windows 上复核。
