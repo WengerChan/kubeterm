@@ -61,7 +61,7 @@ const CAPTION_W: f32 = 40.;
 const SIDEBAR_TOGGLE_W: f32 = 30.;
 const STATUS_H: f32 = 32.;
 
-const SCENE: &str = "\x1b[38;2;90;166;255m☸ \x1b[38;2;122;162;247mdemo-ctx (kube-system)\x1b[0m ~ # kubectl get pods -n kube-system\nNAME                               READY   STATUS    RESTARTS   AGE\n\x1b[38;2;124;200;255mcoredns-6f6b679f8f-4t8lq\x1b[0m           1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\n\x1b[38;2;124;200;255metcd-demo-control-plane\x1b[0m            1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\n\x1b[38;2;124;200;255mkube-apiserver-demo-control-plane\x1b[0m  1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\n\x1b[38;2;124;200;255mkube-controller-manager-demo\x1b[0m       1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\nkube-scheduler-demo                1/1     \x1b[38;2;224;175;104mRunning\x1b[0m   0          18d\n\n\x1b[38;2;90;166;255m☸ \x1b[38;2;122;162;247mdemo-ctx (kube-system)\x1b[0m ~ # kubectl get nodes\nNAME                 STATUS   ROLES           AGE   VERSION\ndemo-control-plane  \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Ready \x1b[0m    control-plane   18d   v1.31.6\ndemo-worker-01      \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Ready \x1b[0m    <none>          18d   v1.31.6\n\n\x1b[38;2;90;166;255m☸ \x1b[38;2;122;162;247mdemo-ctx (kube-system)\x1b[0m ~ # kubectl █ get services -n kube-system\n";
+const SCENE: &str = "\x1b[38;2;90;166;255m☸\u{fe0e} \x1b[38;2;122;162;247mdemo-ctx (kube-system)\x1b[0m ~ # kubectl get pods -n kube-system\nNAME                               READY   STATUS    RESTARTS   AGE\n\x1b[38;2;124;200;255mcoredns-6f6b679f8f-4t8lq\x1b[0m           1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\n\x1b[38;2;124;200;255metcd-demo-control-plane\x1b[0m            1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\n\x1b[38;2;124;200;255mkube-apiserver-demo-control-plane\x1b[0m  1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\n\x1b[38;2;124;200;255mkube-controller-manager-demo\x1b[0m       1/1    \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m  0          18d\nkube-scheduler-demo                1/1     \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Running \x1b[0m   0          18d\n\n\x1b[38;2;90;166;255m☸\u{fe0e} \x1b[38;2;122;162;247mdemo-ctx (kube-system)\x1b[0m ~ # kubectl get nodes\nNAME                 STATUS   ROLES           AGE   VERSION\ndemo-control-plane  \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Ready \x1b[0m    control-plane   18d   v1.31.6\ndemo-worker-01      \x1b[38;2;126;224;160m\x1b[48;2;18;58;44m Ready \x1b[0m    <none>          18d   v1.31.6\n\n\x1b[38;2;90;166;255m☸\u{fe0e} \x1b[38;2;122;162;247mdemo-ctx (kube-system)\x1b[0m ~ # kubectl █ get services -n kube-system\n";
 
 const CONNECTIONS: [ConnSpec; 3] = [
     ConnSpec {
@@ -1190,7 +1190,7 @@ impl Workbench {
             .px(px(16.))
             .font_family("Consolas")
             .text_size(px(15.))
-            .line_height(px(22.))
+            .line_height(px(24.))
             .text_color(rgb(C_TEXT))
             .child(styled)
             .into_any_element()
