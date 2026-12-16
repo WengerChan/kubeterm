@@ -388,9 +388,12 @@ pub fn kubectl_version(path: &Path) -> Option<String> {
     version
 }
 
-/// The context and namespace a connection actually uses: the connection.toml
-/// overrides, then the kubeconfig current-context / its namespace.
-pub fn kubeconfig_context_namespace(connection: &Connection) -> (Option<String>, Option<String>) {
+/// The effective context, namespace and API-server URL for a connection. The
+/// kubeconfig is read and parsed once per call; the sidebar draws all three items
+/// from this single result.
+pub fn kubeconfig_details(
+    connection: &Connection,
+) -> (Option<String>, Option<String>, Option<String>) {
     let parsed = fs::read_to_string(connection.dir.join("kubeconfig.yaml"))
         .ok()
         .and_then(|text| serde_yaml::from_str::<serde_yaml::Value>(&text).ok());
@@ -415,7 +418,49 @@ pub fn kubeconfig_context_namespace(connection: &Connection) -> (Option<String>,
         }
         None
     });
+    let server = (|| {
+        let value = parsed.as_ref()?;
+        let cluster_name = context.as_deref().and_then(|wanted| {
+            value
+                .get("contexts")?
+                .as_sequence()?
+                .iter()
+                .find(|entry| entry.get("name").and_then(|name| name.as_str()) == Some(wanted))?
+                .get("context")?
+                .get("cluster")?
+                .as_str()
+                .map(str::to_string)
+        });
+        let clusters = value.get("clusters")?.as_sequence()?;
+        let cluster = cluster_name
+            .as_deref()
+            .and_then(|wanted| {
+                clusters
+                    .iter()
+                    .find(|entry| entry.get("name").and_then(|name| name.as_str()) == Some(wanted))
+            })
+            .or_else(|| clusters.first())?;
+        cluster
+            .get("cluster")?
+            .get("server")?
+            .as_str()
+            .map(str::to_string)
+    })();
+    (context, namespace, server)
+}
+
+/// The context and namespace a connection actually uses: the connection.toml
+/// overrides, then the kubeconfig current-context / its namespace.
+pub fn kubeconfig_context_namespace(connection: &Connection) -> (Option<String>, Option<String>) {
+    let (context, namespace, _) = kubeconfig_details(connection);
     (context, namespace)
+}
+
+/// The API server URL for a connection's effective context, used by the quiet
+/// right-hand line in the minimal sidebar/status strip. Falls back to the first
+/// cluster entry when the context cannot be resolved; a missing URL is fine.
+pub fn kubeconfig_server(connection: &Connection) -> Option<String> {
+    kubeconfig_details(connection).2
 }
 
 /// Versions installed under bin/kubectl (one directory each).
@@ -803,6 +848,33 @@ users: []
         let (context, namespace) = kubeconfig_context_namespace(&connection);
         assert_eq!(context.as_deref(), Some("prod"));
         assert_eq!(namespace.as_deref(), Some("kube-system"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_connection_server_follows_the_effective_context_cluster() {
+        let dir = scratch("server-url");
+        fs::write(
+            dir.join("kubeconfig.yaml"),
+            "apiVersion: v1\nkind: Config\ncurrent-context: prod\ncontexts:\n- name: prod\n  context:\n    cluster: prod-cluster\nclusters:\n- name: other\n  cluster:\n    server: https://other.example:6443\n- name: prod-cluster\n  cluster:\n    server: https://prod.example:6443\n",
+        )
+        .unwrap();
+        let connection = Connection {
+            slug: "prod".into(),
+            file: ConnectionFile {
+                name: "prod".into(),
+                color: None,
+                context: None,
+                namespace: None,
+                kubectl: None,
+                env: None,
+            },
+            dir: dir.clone(),
+        };
+        assert_eq!(
+            kubeconfig_server(&connection).as_deref(),
+            Some("https://prod.example:6443")
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

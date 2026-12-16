@@ -24,7 +24,9 @@ impl Scheme {
     }
 }
 
-pub const DEFAULT_ID: &str = "tokyo-night";
+/// The paper shell is light, so a fresh install starts with the matching light
+/// terminal scheme. Other schemes remain selectable for the terminal canvas.
+pub const DEFAULT_ID: &str = "github-light";
 
 /// motty's built-in schemes, in the order motty's settings list them.
 struct Builtin {
@@ -502,8 +504,8 @@ mod tests {
     }
 
     #[test]
-    fn the_default_scheme_is_a_dark_one() {
-        assert!(by_id(DEFAULT_ID).unwrap().is_dark());
+    fn the_default_scheme_pairs_with_the_light_paper_shell() {
+        assert!(!by_id(DEFAULT_ID).unwrap().is_dark());
         assert!(by_id("tokyo-night").unwrap().is_dark());
         assert!(!by_id("github-light").unwrap().is_dark());
     }

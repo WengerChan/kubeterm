@@ -1,17 +1,16 @@
-//! The app's visual language, derived from the selected terminal scheme the way
-//! motty does it: chrome colours are mixes of the scheme background towards white
-//! (dark schemes) or black (light schemes), so one scheme re-skins the whole window.
-//! The terminal grid consumes `TermPalette` through its own canvas.
+//! The app's visual language: a quiet, light "paper" workspace that follows the
+//! wireframe in `docs/ui/`. Chrome is deliberately almost monochrome — warm paper
+//! panels, ink text, 1px rules — with a single blue accent borrowed from the
+//! reference (#1971C2) to mark the selected tab, session and connection.
 //!
-//! The ladder is deliberate: `window_bg` (the terminal) < `bar_bg` (tab strip) <
-//! `surface` (dialogs) < `surface_hover` < `surface_active`. Borders are two
-//! strengths: `border` for hairlines inside a surface, `border_strong` for the edge
-//! of a floating dialog. Accents come from the scheme's ANSI blue so the chrome and
-//! the terminal always belong to the same palette.
+//! The terminal grid consumes `TermPalette` through its own canvas. The selected
+//! terminal scheme still owns that palette (the default is the light GitHub
+//! scheme), so command output can carry colour without changing the calm shell
+//! around it.
 
 use egui::{Color32, CornerRadius, FontId, Margin, Shadow, Stroke, TextStyle};
 
-use crate::schemes::{luminance, Scheme};
+use crate::schemes::Scheme;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TermPalette {
@@ -44,8 +43,8 @@ pub struct Theme {
     pub accent_soft: Color32,
     pub accent_prompt: Color32,
     pub on_accent: Color32,
-    /// The terminal grid's own surface (design: #11141A), distinct from the
-    /// floating islands' `surface` (#13161D).
+    /// The tab strip's surface inside the workspace. It stays white paper even
+    /// when the terminal itself uses a dark palette.
     pub terminal_bg: Color32,
     // Semantic badge tokens from the design specification.
     pub green_fg: Color32,
@@ -71,75 +70,61 @@ pub struct Theme {
     pub term: TermPalette,
 }
 
-fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
-    let blend = |x: u8, y: u8| {
-        (x as f32 + (y as f32 - x as f32) * t)
-            .round()
-            .clamp(0.0, 255.0) as u8
-    };
-    [blend(a[0], b[0]), blend(a[1], b[1]), blend(a[2], b[2])]
-}
-
-fn rgb(color: [u8; 3]) -> Color32 {
-    Color32::from_rgb(color[0], color[1], color[2])
-}
-
 fn rgb_of(color: Color32) -> [u8; 3] {
     [color.r(), color.g(), color.b()]
 }
 
 impl Theme {
-    /// The Floating-Island design tokens from
-    /// `docs/gemini_generated/ui_design_specification.md`: one fixed dark chrome
-    /// palette (canvas #0D1015, island #13161D, terminal #11141A, …). The terminal
-    /// ANSI colours and cursor still come from the selected scheme so power users
-    /// can keep their colour scheme for command output.
+    /// The minimal-paper tokens from `docs/ui/kubeterm-简约版.svg`: a near-white
+    /// workspace, ink-black type, hairline borders and one blue accent (#1971C2).
+    /// The shell is always light; the selected terminal scheme still owns the
+    /// terminal canvas, foreground, cursor and ANSI palette.
     pub fn from_scheme(scheme: &Scheme) -> Theme {
         let rgb8 = |r: u8, g: u8, b: u8| Color32::from_rgb(r, g, b);
-        let accent = rgb8(0x3B, 0x82, 0xF6);
+        let accent = rgb8(0x19, 0x71, 0xC2);
         Theme {
-            dark: true,
-            window_bg: rgb8(0x0D, 0x10, 0x15),
-            bar_bg: rgb8(0x0D, 0x10, 0x15),
-            bar_top: rgb8(0x1F, 0x24, 0x2E),
-            surface: rgb8(0x13, 0x16, 0x1D),
-            surface_hover: rgb8(0x1A, 0x1F, 0x28),
-            surface_active: rgb8(0x1E, 0x23, 0x2D),
-            field_bg: rgb8(0x18, 0x1C, 0x24),
-            border: rgb8(0x24, 0x29, 0x34),
-            border_strong: rgb8(0x2C, 0x33, 0x42),
-            text: rgb8(0xE6, 0xED, 0xF3),
-            muted: rgb8(0x8B, 0x94, 0x9E),
-            faint: rgb8(0x63, 0x6C, 0x78),
+            dark: false,
+            window_bg: rgb8(0xF7, 0xF7, 0xF5),
+            bar_bg: rgb8(0xF7, 0xF7, 0xF5),
+            bar_top: rgb8(0xE4, 0xE5, 0xE2),
+            surface: rgb8(0xFF, 0xFF, 0xFF),
+            surface_hover: rgb8(0xF0, 0xF1, 0xEF),
+            surface_active: rgb8(0xEC, 0xF4, 0xFB),
+            field_bg: rgb8(0xFF, 0xFF, 0xFF),
+            border: rgb8(0xE0, 0xE2, 0xDE),
+            border_strong: rgb8(0xC4, 0xC8, 0xC3),
+            text: rgb8(0x1E, 0x1E, 0x1E),
+            muted: rgb8(0x62, 0x66, 0x6B),
+            faint: rgb8(0x92, 0x96, 0x9B),
             accent,
-            accent_hover: rgb8(0x56, 0x96, 0xF8),
-            accent_soft: Theme::alpha(accent, 40),
-            accent_prompt: rgb8(0x58, 0xA6, 0xFF),
+            accent_hover: rgb8(0x15, 0x5F, 0xA4),
+            accent_soft: Theme::alpha(accent, 22),
+            accent_prompt: accent,
             on_accent: Color32::WHITE,
-            terminal_bg: rgb8(0x11, 0x14, 0x1A),
-            green_fg: rgb8(0x4A, 0xDE, 0x80),
-            green_bg: rgb8(0x14, 0x30, 0x22),
-            green_bd: rgb8(0x1F, 0x4D, 0x36),
-            amber_fg: rgb8(0xF5, 0x9E, 0x0B),
-            amber_bg: rgb8(0x30, 0x24, 0x13),
-            amber_bd: rgb8(0x52, 0x3B, 0x1B),
-            blue_fg: rgb8(0x60, 0xA5, 0xFA),
-            blue_bg: rgb8(0x15, 0x28, 0x42),
-            blue_bd: rgb8(0x22, 0x41, 0x6B),
-            danger: rgb8(0xE5, 0x48, 0x4D),
-            success: rgb8(0x4A, 0xDE, 0x80),
-            warning: rgb8(0xF5, 0x9E, 0x0B),
-            tab_hover: rgb8(0x1A, 0x1F, 0x28),
-            tab_active: rgb8(0x1E, 0x23, 0x2D),
-            tab_close_hot: rgb8(0x2C, 0x33, 0x42),
-            status_bg: rgb8(0x13, 0x16, 0x1D),
-            divider: rgb8(0x1F, 0x24, 0x2E),
-            scrollbar_track: rgb8(0x11, 0x14, 0x1A),
-            scrollbar_thumb: rgb8(0x2C, 0x33, 0x42),
-            scrollbar_thumb_hover: rgb8(0x3E, 0x4A, 0x5E),
+            terminal_bg: rgb8(0xFF, 0xFF, 0xFF),
+            green_fg: rgb8(0x2E, 0x7D, 0x4F),
+            green_bg: rgb8(0xEF, 0xF6, 0xF1),
+            green_bd: rgb8(0xC7, 0xDD, 0xD0),
+            amber_fg: rgb8(0x91, 0x5C, 0x00),
+            amber_bg: rgb8(0xFA, 0xF4, 0xE6),
+            amber_bd: rgb8(0xE5, 0xD3, 0xAE),
+            blue_fg: accent,
+            blue_bg: rgb8(0xEE, 0xF5, 0xFB),
+            blue_bd: rgb8(0xBE, 0xD6, 0xEC),
+            danger: rgb8(0xC9, 0x37, 0x2C),
+            success: rgb8(0x2E, 0x7D, 0x4F),
+            warning: rgb8(0x9A, 0x67, 0x00),
+            tab_hover: rgb8(0xEF, 0xF0, 0xEE),
+            tab_active: rgb8(0xEC, 0xF4, 0xFB),
+            tab_close_hot: rgb8(0xDF, 0xE3, 0xE6),
+            status_bg: rgb8(0xFF, 0xFF, 0xFF),
+            divider: rgb8(0xE6, 0xE7, 0xE4),
+            scrollbar_track: rgb8(0xFF, 0xFF, 0xFF),
+            scrollbar_thumb: rgb8(0xC9, 0xCC, 0xC8),
+            scrollbar_thumb_hover: rgb8(0x8D, 0x92, 0x97),
             term: TermPalette {
-                background: [0x11, 0x14, 0x1A],
-                foreground: [0xE6, 0xED, 0xF3],
+                background: scheme.background,
+                foreground: scheme.foreground,
                 cursor: scheme.cursor,
                 ansi: scheme.ansi,
             },
@@ -152,22 +137,13 @@ impl Theme {
         Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
     }
 
-    /// The floating-dialog shadow; soft and wide so the card reads as lifted.
+    /// A restrained paper shadow: just enough lift for a modal without any glow.
     pub fn modal_shadow(&self) -> Shadow {
-        if self.dark {
-            Shadow {
-                offset: [0, 18],
-                blur: 48,
-                spread: 0,
-                color: Color32::from_black_alpha(150),
-            }
-        } else {
-            Shadow {
-                offset: [0, 14],
-                blur: 36,
-                spread: 0,
-                color: Color32::from_black_alpha(55),
-            }
+        Shadow {
+            offset: [0, 12],
+            blur: 32,
+            spread: 0,
+            color: Color32::from_black_alpha(36),
         }
     }
 }
@@ -190,14 +166,14 @@ pub fn install(ctx: &egui::Context, theme: &Theme) {
     visuals.panel_fill = theme.bar_bg;
     visuals.window_fill = theme.surface;
     visuals.window_stroke = Stroke::new(1.0_f32, theme.border_strong);
-    visuals.window_corner_radius = CornerRadius::same(14);
-    visuals.menu_corner_radius = CornerRadius::same(10);
+    visuals.window_corner_radius = CornerRadius::same(7);
+    visuals.menu_corner_radius = CornerRadius::same(6);
     visuals.window_shadow = theme.modal_shadow();
     visuals.popup_shadow = Shadow {
         offset: [0, 10],
         blur: 28,
         spread: 0,
-        color: Color32::from_black_alpha(120),
+        color: Color32::from_black_alpha(30),
     };
     visuals.extreme_bg_color = theme.field_bg;
     visuals.text_edit_bg_color = Some(theme.field_bg);
@@ -211,7 +187,7 @@ pub fn install(ctx: &egui::Context, theme: &Theme) {
         Color32::from_rgba_unmultiplied(accent[0], accent[1], accent[2], 70);
     visuals.selection.stroke = Stroke::new(1.0_f32, theme.accent);
 
-    let radius = CornerRadius::same(7);
+    let radius = CornerRadius::same(4);
     let mut inactive = visuals.widgets.inactive;
     inactive.bg_fill = theme.surface;
     inactive.weak_bg_fill = theme.surface;
@@ -254,16 +230,16 @@ pub fn install(ctx: &egui::Context, theme: &Theme) {
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
     style.spacing.interact_size.y = 26.0;
-    style.spacing.window_margin = Margin::same(16);
+    style.spacing.window_margin = Margin::same(14);
     style.spacing.menu_margin = Margin::same(8);
     style.spacing.scroll.floating = true;
     style.spacing.scroll.bar_width = 8.0;
     style.text_styles = [
-        (TextStyle::Body, FontId::proportional(13.5)),
-        (TextStyle::Button, FontId::proportional(13.5)),
+        (TextStyle::Body, FontId::proportional(13.0)),
+        (TextStyle::Button, FontId::proportional(13.0)),
         (TextStyle::Small, FontId::proportional(11.5)),
         (TextStyle::Monospace, FontId::monospace(13.0)),
-        (TextStyle::Heading, FontId::proportional(17.0)),
+        (TextStyle::Heading, FontId::proportional(16.5)),
     ]
     .into();
 
@@ -275,27 +251,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chrome_uses_the_floating_island_design_tokens() {
+    fn chrome_uses_the_minimal_paper_design_tokens() {
         let scheme = crate::schemes::by_id("tokyo-night").unwrap();
         let theme = Theme::from_scheme(&scheme);
-        assert!(theme.dark);
-        assert_eq!(theme.window_bg, Color32::from_rgb(0x0D, 0x10, 0x15));
-        assert_eq!(theme.surface, Color32::from_rgb(0x13, 0x16, 0x1D));
-        assert_eq!(theme.terminal_bg, Color32::from_rgb(0x11, 0x14, 0x1A));
-        assert_eq!(theme.surface_hover, Color32::from_rgb(0x1A, 0x1F, 0x28));
-        assert_eq!(theme.surface_active, Color32::from_rgb(0x1E, 0x23, 0x2D));
-        assert_eq!(theme.field_bg, Color32::from_rgb(0x18, 0x1C, 0x24));
-        assert_eq!(theme.border, Color32::from_rgb(0x24, 0x29, 0x34));
-        assert_eq!(theme.border_strong, Color32::from_rgb(0x2C, 0x33, 0x42));
-        assert_eq!(theme.text, Color32::from_rgb(0xE6, 0xED, 0xF3));
-        assert_eq!(theme.muted, Color32::from_rgb(0x8B, 0x94, 0x9E));
-        assert_eq!(theme.faint, Color32::from_rgb(0x63, 0x6C, 0x78));
-        assert_eq!(theme.accent, Color32::from_rgb(0x3B, 0x82, 0xF6));
-        assert_eq!(theme.tab_active, Color32::from_rgb(0x1E, 0x23, 0x2D));
-        assert_eq!(theme.divider, Color32::from_rgb(0x1F, 0x24, 0x2E));
-        assert_eq!(theme.green_fg, Color32::from_rgb(0x4A, 0xDE, 0x80));
-        assert_eq!(theme.amber_fg, Color32::from_rgb(0xF5, 0x9E, 0x0B));
-        assert_eq!(theme.blue_fg, Color32::from_rgb(0x60, 0xA5, 0xFA));
+        assert!(!theme.dark);
+        assert_eq!(theme.window_bg, Color32::from_rgb(0xF7, 0xF7, 0xF5));
+        assert_eq!(theme.surface, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(theme.terminal_bg, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(theme.surface_hover, Color32::from_rgb(0xF0, 0xF1, 0xEF));
+        assert_eq!(theme.surface_active, Color32::from_rgb(0xEC, 0xF4, 0xFB));
+        assert_eq!(theme.field_bg, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(theme.border, Color32::from_rgb(0xE0, 0xE2, 0xDE));
+        assert_eq!(theme.border_strong, Color32::from_rgb(0xC4, 0xC8, 0xC3));
+        assert_eq!(theme.text, Color32::from_rgb(0x1E, 0x1E, 0x1E));
+        assert_eq!(theme.muted, Color32::from_rgb(0x62, 0x66, 0x6B));
+        assert_eq!(theme.faint, Color32::from_rgb(0x92, 0x96, 0x9B));
+        assert_eq!(theme.accent, Color32::from_rgb(0x19, 0x71, 0xC2));
+        assert_eq!(theme.tab_active, Color32::from_rgb(0xEC, 0xF4, 0xFB));
+        assert_eq!(theme.divider, Color32::from_rgb(0xE6, 0xE7, 0xE4));
+        assert_eq!(theme.green_fg, Color32::from_rgb(0x2E, 0x7D, 0x4F));
+        assert_eq!(theme.amber_fg, Color32::from_rgb(0x91, 0x5C, 0x00));
+        assert_eq!(theme.blue_fg, Color32::from_rgb(0x19, 0x71, 0xC2));
     }
 
     #[test]
@@ -304,9 +280,11 @@ mod tests {
         let theme = Theme::from_scheme(&scheme);
         assert_eq!(theme.term.ansi, scheme.ansi);
         assert_eq!(theme.term.cursor, scheme.cursor);
-        // the grid surface is the design's terminal token, not the scheme bg
-        assert_eq!(theme.term.background, [0x11, 0x14, 0x1A]);
-        assert_eq!(theme.term.foreground, [0xE6, 0xED, 0xF3]);
+        // The paper shell stays light while the chosen scheme still owns the
+        // terminal canvas and ANSI palette.
+        assert_eq!(theme.term.background, scheme.background);
+        assert_eq!(theme.term.foreground, scheme.foreground);
+        assert_eq!(theme.term.cursor, scheme.cursor);
     }
 
     #[test]

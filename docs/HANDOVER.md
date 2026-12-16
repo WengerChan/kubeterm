@@ -14,6 +14,7 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
 | 设计决策 D1–D27 | 已确认，见 `design.md` |
 | UI 全面升级（D26） | ✅ 已实现 + Server 2016 RDP 实测（`b31650a`）：新 tab 条 / 状态条 / 图标 / 圆角分屏与滚动条 / 五个 modal（新建标签、导入、日志、设置、快捷键）/ 程序化窗口图标；修了终端 BGRA 通道交换。截图 `docs/screenshots/2026-12-15-ui-redesign-*.png` |
 | UI 工作台重构（D27） | ✅ 已实现 + Server 2016 RDP 实测（`e94a1fd`）：无边框内嵌标题栏 + 自绘 caption、44px activity rail、248px 会话/连接侧栏、统一画布主题、命令面板 Ctrl+Shift+P、边拖窗口 resize / 双击最大化。截图 `docs/screenshots/2026-12-15-ui-workbench-*.png` / `-win-*.png` |
+| UI 极简 Paper（D29） | ✅ 本机实现 + headless 设计稿（2026-12-16）：按 `docs/ui/kubeterm-简约版.svg` 做纸白极简版，去掉 rail/浮动岛，Sessions/Connections 上下堆叠，蓝边选中，默认终端 scheme 改 `github-light`；`cargo test` 73 项通过。⏳ Server 2016 RDP 尚未复测。截图 `docs/screenshots/2026-12-16-minimal-*.png`，说明 `docs/ui/README.md` |
 | P1 VT 解析 | ✅ 通过 |
 | P2 winpty 真 TTY | ✅ 在 Server 2016 build 14393 上通过（含 session 0） |
 | P3 渲染性能 | ✅ 通过：CPU 光栅 + 终端画布，60fps 刷屏 CPU 43% |
@@ -127,6 +128,14 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
   - `connection.toml` 新增可选 `env = "prod|staging|testing"`（没有时按名字里的 生产/prod、预发/stag、测试/test 推断）。每 pane 状态条移除，由 workspace 状态岛替代（焦点 pane 的信息）。
   - 实测：主界面、Ctrl+Shift+D 分屏（焦点圆角框 + pane 2/2）、`echo ISLAND-OK; uname -a` 输入输出、env=prod 后卡片出现 Prod 徽章。截图 `docs/screenshots/2026-12-16-island-main.png` / `-split.png` / `-badge.png` / `-preview.png`。
   - 备注：此提交先在 `gpui-workbench` 分支产生（a0d1b4f），由于 CI 只在 main 触发，cherry-pick 回 main 为 `b7546f8`；`gpui-workbench` 上的 GPUI 预览未并入 main。
+
+- **Minimal Paper UI（2026-12-16，D29，本轮）**：按 `docs/ui/` 的简约版线框（`kubeterm-简约版.svg/png` + Excalidraw 源）重做，当前 worktree 从 `502091b` 出发（不含 `feat/ui-floating-island-v2` 的后续 v2 提交）：
+  - **纸面视觉**：浅暖纸 `#F7F7F5` 标题栏/侧栏、白色终端与卡片、墨黑 `#1E1E1E` 文字、hairline `#E0E2DE`、单一 accent `#1971C2`；圆角 4px（弹窗 6px）；去掉 activity rail、浮动岛、搜索过滤框、glow/渐变。`src/theme.rs::Theme::from_scheme` 固定返回这套 light Paper chrome；终端 canvas/foreground/cursor/ANSI 仍由所选 scheme 控制。默认 scheme 改为 `github-light`（`src/schemes.rs::DEFAULT_ID`），所以新装即白色终端；设置里仍可切换终端色板，但不会再改变外壳颜色。
+  - **布局**：40px 标题栏（`>_ Kubeterm` 字标 + caption；无布局按钮）、36px tab 条（右侧只留 `+` 和 `…`）、236px 侧栏（Sessions 在上 / Connections 在下 / 底部 SETTINGS + 键盘图标）、28px 状态条（K8S 版本 · context · API server / Ln,Col · UTF-8）。窗口 pad/gutter 改为 0；`WINDOW_PAD=0`, `SIDEBAR_WIDTH=236`, `CHROME_HEIGHT=40`, `TAB_ROW_HEIGHT=36`。选中 tab / session / connection 使用 1px accent 描边 + 很浅的蓝色底。
+  - **侧栏**：Sessions 高度按 tab 数自适应，封顶内容区 42%，超出显示 `+N more`（打开 palette）；Connections 卡片显示 `Cluster: <server>`（新增 `config::kubeconfig_details/kubeconfig_server` 解析 kubeconfig，一次 parse 同时给 ctx/ns/server；无 server 时退 `ctx · ns`）。PROD/STAGING/TESTING 变成很小、很淡的角标。不改 `connection.toml`。筛选框与 Ctrl+F 移除，全部搜索/动作集中到 `Ctrl+Shift+P`；`Ctrl+Shift+B` 仍切侧栏。
+  - **弹窗**：沿用现有新建标签/导入/日志/设置/快捷键/命令面板结构，统一收到 Paper 样式（6px 圆角、较小图标块、48 alpha 遮罩、较少的圆角），主题配色卡仍显示各 scheme 的终端底色并注明“配色只作用于终端画布；界面保持 Paper 浅色主题”。
+  - **预览**：`KUBETERM_UI_PREVIEW=1 cargo test preview::render_ui_preview_when_asked -- --nocapture` 已改成新布局；新生成 `01-main`, `02-split`, `03-new-tab`, `04-import`, `05-logs`, `06-08-settings-*`, `09-help`, `10-main-tokyo-night`, `11-app-icon`, `12-palette`, `13-palette-search`。`docs/screenshots/2026-12-16-minimal-*.png` 由 headless 渲染转换（非 RDP 截图）。
+  - **验证**：本机 `cargo test` 73 项通过（含新增 `kubeconfig_server` 单测、theme token 测试更新、palette filter）；本机 `cargo fmt` 完成。**未做** Server 2016 RDP 实机验证；Windows 真实窗口/拖拽/DPI 待复核。说明见 `docs/ui/README.md`。
 
 ## 已修过的坑（避免重踩）
 

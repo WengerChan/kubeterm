@@ -18,6 +18,7 @@
 
 ```
 docs/design.md            设计基线（决策、架构、机制、风险）
+docs/ui/                  极简 Paper 版 UI 参考稿、设计说明与当前实现对照
 src/                      产品骨架
   main.rs                 事件循环（winit + egui-winit + softbuffer）、多窗口与拖标签编排
   window.rs               单个窗口：tab 列表、分屏布局、UI、canvas、对话、输入

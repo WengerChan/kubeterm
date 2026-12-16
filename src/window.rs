@@ -27,29 +27,28 @@ use crate::session::{Identity, Session};
 use crate::term::CellData;
 use crate::theme::Theme;
 
-/// Floating-Island metrics from docs/gemini_generated/ui_design_specification.md.
-/// Outer window padding (the canvas gutter around the islands).
-const WINDOW_PAD: f32 = 8.0;
-/// Gap between the floating islands.
-const GUTTER: f32 = 6.0;
+/// Minimal-paper metrics: the flat, full-bleed workspace from `docs/ui/`.
+/// There are no floating islands or gutters any more: the window is divided by
+/// hairlines, the way a sheet of paper is ruled.
+const WINDOW_PAD: f32 = 0.0;
 /// Height of the frameless title bar in logical pixels.
-pub(crate) const CHROME_HEIGHT: f32 = 36.0;
-/// Height of the tab strip at the top of the terminal island.
+pub(crate) const CHROME_HEIGHT: f32 = 40.0;
+/// Height of the tab strip above the terminal.
 const TAB_ROW_HEIGHT: f32 = 36.0;
-/// Top of the workbench canvas: title chrome + gutter + tab row. The name is kept
-/// for the drag hit-test seam (`WindowArea.tab_bar_px`); anything at the top counts.
-pub(crate) const BAR_HEIGHT: f32 = CHROME_HEIGHT + GUTTER + TAB_ROW_HEIGHT;
-/// Width of the far-left activity rail island.
-const RAIL_WIDTH: f32 = 46.0;
-/// Width of the connection sidebar island (spec default 250px).
-const SIDEBAR_WIDTH: f32 = 250.0;
+/// Top of the workspace: title chrome + tab row. The name is kept for the drag
+/// hit-test seam (`WindowArea.tab_bar_px`); anything at the top counts.
+pub(crate) const BAR_HEIGHT: f32 = CHROME_HEIGHT + TAB_ROW_HEIGHT;
+/// Width of the sessions + connections sidebar.
+const SIDEBAR_WIDTH: f32 = 236.0;
 const FONT_SIZE: f32 = 14.0;
-/// Height of the workspace bottom status island in logical pixels.
+/// Height of the workspace bottom status strip in logical pixels.
 const STATUS_HEIGHT: f32 = 28.0;
-/// Corner radius of the floating islands / selected cards.
-const ISLAND_RADIUS: u8 = 8;
-/// Corner radius of inputs and small buttons.
-const CONTROL_RADIUS: u8 = 6;
+/// Corner radius of cards, inputs and small buttons.
+const CONTROL_RADIUS: u8 = 4;
+/// Height of the sessions/connection cards in the sidebar.
+const SIDEBAR_CARD_HEIGHT: f32 = 44.0;
+/// The sidebar footer carries SETTINGS and the shortcuts affordance.
+const SIDEBAR_FOOTER_HEIGHT: f32 = 34.0;
 
 static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_PANE_ID: AtomicU64 = AtomicU64::new(1);
@@ -133,6 +132,16 @@ impl TabSource {
     }
 }
 
+/// The API server endpoint for the workspace status strip. Local shells have none.
+fn tab_server(tab: &Tab) -> Option<String> {
+    match &tab.source {
+        TabSource::Local => None,
+        TabSource::Connection(connection) | TabSource::Logs { connection, .. } => {
+            config::kubeconfig_server(connection)
+        }
+    }
+}
+
 /// What sort of session a tab holds — picks the glyph in the tab strip.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TabKind {
@@ -161,59 +170,29 @@ struct TabChip {
     kind: TabKind,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SidebarPage {
-    Sessions,
-    Connections,
-}
-
-/// The workbench sidebar: a page (tabs / connections) plus its filter text.
+/// The stacked sidebar from the minimal reference: live sessions above, saved
+/// connections below. It is always both, so there is no page switch to remember.
 struct SidebarState {
     open: bool,
-    page: SidebarPage,
-    query: String,
     selected_connection: Option<usize>,
-    sort_desc: bool,
 }
 
 impl Default for SidebarState {
     fn default() -> SidebarState {
         SidebarState {
             open: true,
-            // The Floating-Island design opens on the connection sidebar.
-            page: SidebarPage::Connections,
-            query: String::new(),
             selected_connection: None,
-            sort_desc: false,
         }
     }
 }
 
-/// One pane's identity as the status strip needs to see it.
-#[derive(Clone)]
-struct StatusInfo {
-    pane_id: u64,
-    /// Top-left corner and width of the strip, in egui points.
-    pos: egui::Pos2,
-    width: f32,
-    name: String,
-    context: Option<String>,
-    namespace: Option<String>,
-    kubectl: Option<String>,
-    color: Option<egui::Color32>,
-    focused: bool,
-    index: usize,
-    count: usize,
-}
-
-/// The workspace bottom status island (one per window): the focused pane's identity
+/// The workspace bottom status strip (one per window): the focused pane's identity
 /// plus the terminal cursor position.
 struct WorkspaceStatusInfo {
-    name: String,
     context: Option<String>,
     namespace: Option<String>,
     kubectl: Option<String>,
-    color: Option<egui::Color32>,
+    server: Option<String>,
     line: usize,
     col: usize,
     pane_index: usize,
@@ -875,28 +854,29 @@ impl WindowState {
         self.sidebar.open && (self.window.inner_size().width as f32 / scale) >= 720.0
     }
 
-    /// Left edge of the workspace column in physical pixels: window pad, rail
-    /// island, gutter, then the sidebar island when it is visible.
+    /// Left edge of the workspace column in physical pixels: just the sidebar
+    /// when it is visible, otherwise flush with the window.
     fn sidebar_total_px(&self) -> i32 {
         let scale = self.window.scale_factor() as f32;
-        let mut logical = WINDOW_PAD + RAIL_WIDTH + GUTTER;
-        if self.sidebar_visible() {
-            logical += SIDEBAR_WIDTH + GUTTER;
-        }
+        let logical = WINDOW_PAD
+            + if self.sidebar_visible() {
+                SIDEBAR_WIDTH
+            } else {
+                0.0
+            };
         (logical * scale).round() as i32
     }
 
-    /// The terminal island's outer rectangle (tab strip + viewport), in physical
-    /// pixels: from the workspace left edge to the right window pad, from just
-    /// under the title bar to just above the workspace status island.
-    fn terminal_island_rect(&self) -> Rect {
+    /// The workspace surface's rectangle (tab strip + viewport) in physical
+    /// pixels: from the sidebar rule to the window edge, from the title bar to the
+    /// bottom status strip.
+    fn workspace_rect(&self) -> Rect {
         let size = self.window.inner_size();
         let scale = self.window.scale_factor() as f32;
         let left = self.sidebar_total_px().min(size.width as i32 - 80).max(0);
-        let top = ((CHROME_HEIGHT + GUTTER) * scale).round() as i32;
+        let top = (CHROME_HEIGHT * scale).round() as i32;
         let right = (size.width as f32 - WINDOW_PAD * scale).round() as i32;
-        let bottom =
-            (size.height as f32 - (WINDOW_PAD + STATUS_HEIGHT + GUTTER) * scale).round() as i32;
+        let bottom = (size.height as f32 - (WINDOW_PAD + STATUS_HEIGHT) * scale).round() as i32;
         Rect {
             x: left,
             y: top,
@@ -905,20 +885,19 @@ impl WindowState {
         }
     }
 
-    /// The terminal viewport: the island minus its 36px tab strip, with the design
-    /// spec's 14px / 16px viewport padding so the first prompt is not glued to the
-    /// island edge.
+    /// The terminal viewport: the workspace minus its tab strip and a small,
+    /// even paper margin around the grid.
     fn content_rect(&self) -> Rect {
         let scale = self.window.scale_factor() as f32;
-        let island = self.terminal_island_rect();
-        let pad_x = (16.0 * scale).round() as i32;
-        let pad_y = (14.0 * scale).round() as i32;
+        let workspace = self.workspace_rect();
+        let pad_x = (12.0 * scale).round() as i32;
+        let pad_y = (10.0 * scale).round() as i32;
         let tab_h = (TAB_ROW_HEIGHT * scale).round() as i32;
         Rect {
-            x: island.x + pad_x,
-            y: island.y + tab_h + pad_y,
-            width: (island.width - 2 * pad_x).max(1),
-            height: (island.height - tab_h - 2 * pad_y).max(1),
+            x: workspace.x + pad_x,
+            y: workspace.y + tab_h + pad_y,
+            width: (workspace.width - 2 * pad_x).max(1),
+            height: (workspace.height - tab_h - 2 * pad_y).max(1),
         }
     }
 
@@ -934,8 +913,8 @@ impl WindowState {
         ((2.0 * self.window.scale_factor() as f32).round() as i32).max(1)
     }
 
-    /// No per-pane status strip any more: the Floating-Island design puts one
-    /// status island under the whole workspace.
+    /// No per-pane status strip: the paper layout has one quiet strip under the
+    /// whole workspace.
     fn status_px(&self) -> i32 {
         0
     }
@@ -1738,7 +1717,6 @@ impl WindowState {
         let resizable = !maximized;
 
         let content = self.content_rect();
-        let terminal_island = self.terminal_island_rect();
         let gap = self.splitter_px();
         let scrollbar_width = self.scrollbar_width();
         let scrollbar_margin = self.scrollbar_margin();
@@ -1759,11 +1737,10 @@ impl WindowState {
                 .position(|pane| pane.id == tab.focused_pane)
                 .unwrap_or(0);
             WorkspaceStatusInfo {
-                name: tab.identity.name.clone(),
                 context: tab.identity.context.clone(),
                 namespace: tab.identity.namespace.clone(),
                 kubectl: tab.identity.kubectl.clone(),
-                color: tab.identity.color.as_deref().and_then(parse_color),
+                server: tab_server(tab),
                 line: row + 1,
                 col: col + 1,
                 pane_index: index,
@@ -1813,7 +1790,6 @@ impl WindowState {
         let mut close_tab: Option<usize> = None;
         let mut open_import = false;
         let mut open_settings = false;
-        let mut open_logs = false;
         let mut open_new_tab = false;
         let mut open_help = false;
         let mut open_palette = false;
@@ -1821,8 +1797,6 @@ impl WindowState {
         let mut window_maximize = false;
         let mut window_close = false;
         let mut window_drag = false;
-        let mut split_right_action = false;
-        let mut split_down_action = false;
         let mut palette_action: Option<PaletteAction> = None;
         let mut palette_close = false;
         let mut settings_download: Option<String> = None;
@@ -1853,20 +1827,12 @@ impl WindowState {
         let mut import_cancel = false;
         let mut new_tab_cancel = false;
         let mut close_help = false;
-        let sidebar_total = (WINDOW_PAD
-            + RAIL_WIDTH
-            + GUTTER
-            + if sidebar_visible {
-                SIDEBAR_WIDTH + GUTTER
-            } else {
-                0.0
-            })
-        .min((width.get() as f32 / ui_scale - 1.0).max(1.0));
+        let sidebar_total = if sidebar_visible {
+            SIDEBAR_WIDTH.min((width.get() as f32 / ui_scale - 1.0).max(1.0))
+        } else {
+            0.0
+        };
         let mut sidebar_toggle = false;
-        let mut rail_toggle: Option<SidebarPage> = None;
-        let mut rail_logs = false;
-        let mut rail_settings = false;
-        let mut rail_help = false;
         let mut sidebar_actions = SidebarActions::default();
         let theme = self.theme.clone();
         let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
@@ -1893,27 +1859,11 @@ impl WindowState {
                         window_close = actions.window_close;
                         window_drag = actions.window_drag;
                         sidebar_toggle = actions.toggle_sidebar;
-                        split_right_action = actions.split_right;
-                        split_down_action = actions.split_down;
-                    }
-                });
-            egui::Area::new(egui::Id::new("rail"))
-                .fixed_pos(egui::pos2(WINDOW_PAD, CHROME_HEIGHT + GUTTER))
-                .show(ui.ctx(), |ui| {
-                    let actions = paint_rail(ui, &theme, &self.sidebar, sidebar_visible);
-                    if !modal_open {
-                        rail_toggle = actions.toggle_page;
-                        rail_logs = actions.open_logs;
-                        rail_settings = actions.open_settings;
-                        rail_help = actions.open_help;
                     }
                 });
             if sidebar_visible {
                 egui::Area::new(egui::Id::new("sidebar"))
-                    .fixed_pos(egui::pos2(
-                        WINDOW_PAD + RAIL_WIDTH + GUTTER,
-                        CHROME_HEIGHT + GUTTER,
-                    ))
+                    .fixed_pos(egui::pos2(WINDOW_PAD, CHROME_HEIGHT))
                     .show(ui.ctx(), |ui| {
                         paint_sidebar(
                             ui,
@@ -1928,11 +1878,11 @@ impl WindowState {
             }
             if let Some(info) = workspace_status.as_ref() {
                 let window_rect = ui.ctx().content_rect();
-                let status_w = (window_rect.width() - WINDOW_PAD - sidebar_total).max(1.0);
+                let status_w = (window_rect.width() - sidebar_total).max(1.0);
                 egui::Area::new(egui::Id::new("workspace-status"))
                     .fixed_pos(egui::pos2(
                         sidebar_total,
-                        window_rect.height() - WINDOW_PAD - STATUS_HEIGHT,
+                        window_rect.height() - STATUS_HEIGHT,
                     ))
                     .interactable(false)
                     .show(ui.ctx(), |ui| {
@@ -2033,9 +1983,9 @@ impl WindowState {
         // softbuffer hands back the previous frame pixels and the egui software
         // renderer only blends non-transparent shapes, so nothing else clears the tab
         // bar. Without this, removed tabs and the drag ghost stay painted there.
-        // Floating-Island ground: the whole window is the canvas colour, with the
-        // islands painting their own surfaces on top (egui) and the terminal grid
-        // blitted into the content rect below.
+        // Paper ground: the whole window starts in the warm page colour; egui paints
+        // the chrome/sidebar/status surfaces on top and the terminal grid is blitted
+        // into the content rect below.
         bytes.fill(bgra(theme.window_bg));
 
         // Terminal panes first, then dividers, scrollbars and the focus outline, then
@@ -2141,15 +2091,6 @@ impl WindowState {
                 );
             }
         }
-        // Round the terminal island's corners (the canvas itself is rectangular).
-        mask_round_rect_corners(
-            bytes,
-            w,
-            h,
-            terminal_island,
-            ISLAND_RADIUS as f32 * ppp,
-            bgra(theme.window_bg),
-        );
         let mut buffer_ref = BufferMutRef::new(bytes, w, h);
         self.render.render(
             &mut buffer_ref,
@@ -2159,20 +2100,10 @@ impl WindowState {
         );
         let _ = buffer.present();
 
-        // Sidebar / rail actions are applied after the egui pass, same as the chrome.
+        // Sidebar actions are applied after the egui pass, same as the chrome.
         if !modal_open {
             if sidebar_toggle {
                 self.sidebar.open = !self.sidebar.open;
-                self.update_layout();
-                urgent = true;
-            }
-            if let Some(page) = rail_toggle {
-                if self.sidebar.open && self.sidebar.page == page && self.sidebar_visible() {
-                    self.sidebar.open = false;
-                } else {
-                    self.sidebar.open = true;
-                    self.sidebar.page = page;
-                }
                 self.update_layout();
                 urgent = true;
             }
@@ -2191,26 +2122,13 @@ impl WindowState {
             if sidebar_actions.open_import {
                 open_import = true;
             }
-            if sidebar_actions.open_local {
-                new_tab_choice = Some(None);
-            }
-            if sidebar_actions.refresh {
-                urgent = true;
-            }
-            if sidebar_actions.toggle_sort {
-                self.sidebar.sort_desc = !self.sidebar.sort_desc;
-                urgent = true;
-            }
             if sidebar_actions.open_palette {
                 open_palette = true;
             }
-            if rail_logs {
-                open_logs = true;
-            }
-            if rail_settings {
+            if sidebar_actions.open_settings {
                 open_settings = true;
             }
-            if rail_help {
+            if sidebar_actions.open_help {
                 open_help = true;
             }
         }
@@ -2228,18 +2146,7 @@ impl WindowState {
         } else {
             self.import = import_dialog;
         }
-        if open_logs {
-            let connections = config::load_connections();
-            let namespace = connections
-                .first()
-                .map(default_log_namespace)
-                .unwrap_or_else(|| "default".into());
-            self.logs = Some(LogDialog::new(0, namespace.clone()));
-            self.start_log_list(0, namespace);
-            urgent = true;
-        } else {
-            self.logs = log_dialog;
-        }
+        self.logs = log_dialog;
         if let Some((connection_index, namespace)) = log_reload {
             self.start_log_list(connection_index, namespace);
             urgent = true;
@@ -2504,14 +2411,6 @@ impl WindowState {
         if window_close {
             return Some(WindowAction::Close);
         }
-        if split_right_action {
-            self.split_active(Orientation::Horizontal);
-            urgent = true;
-        }
-        if split_down_action {
-            self.split_active(Orientation::Vertical);
-            urgent = true;
-        }
         if window_drag {
             self.cancel_pointer = true;
             return Some(WindowAction::StartWindowDrag);
@@ -2631,21 +2530,6 @@ impl WindowState {
         // shell (design D15, motty arbitration rule).
         let ctrl = self.modifiers.control_key();
         let shift = self.modifiers.shift_key();
-        // The design's sidebar filter shortcut: Ctrl+F focuses the connection
-        // filter. (Plain Ctrl chords otherwise belong to the terminal, D15.)
-        if ctrl && !shift {
-            if let Key::Character(text) = &event.logical_key {
-                if text.eq_ignore_ascii_case("f") && self.sidebar_visible() {
-                    if self.sidebar.page != SidebarPage::Connections {
-                        self.sidebar.page = SidebarPage::Connections;
-                    }
-                    self.egui_ctx
-                        .memory_mut(|memory| memory.request_focus(egui::Id::new("sidebar-filter")));
-                    self.next_frame = Instant::now();
-                    return;
-                }
-            }
-        }
         if ctrl && shift {
             if let Key::Character(text) = &event.logical_key {
                 if text.eq_ignore_ascii_case("p") {
@@ -2924,40 +2808,6 @@ fn blend_pixel(dst: &mut [u8; 4], src: [u8; 4], coverage: f32) {
     dst[3] = 255;
 }
 
-/// Restores the canvas colour in the four corner cut-outs outside a rounded rect
-/// (used to round the rectangular terminal canvas into the island shape).
-fn mask_round_rect_corners(
-    dst: &mut [[u8; 4]],
-    w: usize,
-    h: usize,
-    rect: Rect,
-    radius: f32,
-    color: [u8; 4],
-) {
-    let r = radius.ceil() as i32;
-    if r <= 0 || rect.width <= 2 * r || rect.height <= 2 * r {
-        return;
-    }
-    let corners = [
-        (rect.x, rect.y),
-        (rect.x + rect.width - r, rect.y),
-        (rect.x, rect.y + rect.height - r),
-        (rect.x + rect.width - r, rect.y + rect.height - r),
-    ];
-    for (cx, cy) in corners {
-        for y in cy.max(0)..(cy + r).min(h as i32) {
-            for x in cx.max(0)..(cx + r).min(w as i32) {
-                let d = round_rect_sd(x as f32 + 0.5, y as f32 + 0.5, rect, radius);
-                // d <= 0 inside; coverage goes 0..1 across the boundary
-                let cover = (d + 0.5).clamp(0.0, 1.0);
-                if cover > 0.0 {
-                    blend_pixel(&mut dst[y as usize * w + x as usize], color, cover);
-                }
-            }
-        }
-    }
-}
-
 /// Anti-aliased rounded rectangle fill on the raw pixel buffer.
 fn fill_round_rect(
     dst: &mut [[u8; 4]],
@@ -3080,19 +2930,19 @@ fn pod_row(
     if selected {
         painter.rect_filled(
             rect,
-            CornerRadius::same(8),
+            CornerRadius::same(CONTROL_RADIUS),
             Theme::alpha(theme.accent, if theme.dark { 36 } else { 26 }),
         );
         painter.rect_stroke(
             rect,
-            CornerRadius::same(8),
+            CornerRadius::same(CONTROL_RADIUS),
             Stroke::new(1.0_f32, theme.accent),
             egui::StrokeKind::Inside,
         );
     } else if hot > 0.0 {
         painter.rect_filled(
             rect,
-            CornerRadius::same(8),
+            CornerRadius::same(CONTROL_RADIUS),
             Theme::alpha(theme.surface_hover, (hot * 255.0) as u8),
         );
     }
@@ -3350,15 +3200,19 @@ fn tab_button(ui: &mut egui::Ui, theme: &Theme, label: &str, selected: bool) -> 
     let hot = response.hovered();
     let painter = ui.painter();
     if selected {
-        painter.rect_filled(rect, CornerRadius::same(8), Theme::alpha(theme.accent, 44));
+        painter.rect_filled(rect, CornerRadius::same(CONTROL_RADIUS), theme.accent_soft);
         painter.rect_stroke(
             rect,
-            CornerRadius::same(8),
-            egui::Stroke::new(1.0_f32, Theme::alpha(theme.accent, 130)),
+            CornerRadius::same(CONTROL_RADIUS),
+            egui::Stroke::new(1.0_f32, theme.accent),
             egui::StrokeKind::Inside,
         );
     } else if hot {
-        painter.rect_filled(rect, CornerRadius::same(8), theme.surface_hover);
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(CONTROL_RADIUS),
+            theme.surface_hover,
+        );
     }
     painter.text(
         rect.center(),
@@ -3404,7 +3258,7 @@ fn appearance_tab(ui: &mut egui::Ui, dialog: &mut SettingsDialog, theme: &Theme)
     }
     ui.add_space(2.0);
     ui.label(
-        egui::RichText::new("界面颜色由终端配色派生；保存配置后重启生效")
+        egui::RichText::new("配色只作用于终端画布；界面保持 Paper 浅色主题，保存后重启生效")
             .size(11.0)
             .color(theme.faint),
     );
@@ -3844,16 +3698,12 @@ fn palette_ui(
         .anchor(Align2::CENTER_TOP, egui::vec2(0.0, 84.0));
     let modal = egui::Modal::new(egui::Id::new("palette-modal"))
         .area(area)
-        .backdrop_color(if theme.dark {
-            egui::Color32::from_black_alpha(150)
-        } else {
-            egui::Color32::from_black_alpha(70)
-        })
+        .backdrop_color(egui::Color32::from_black_alpha(48))
         .frame(
             egui::Frame::new()
                 .fill(theme.surface)
                 .stroke(egui::Stroke::new(1.0_f32, theme.border_strong))
-                .corner_radius(CornerRadius::same(16))
+                .corner_radius(CornerRadius::same(6))
                 .shadow(theme.modal_shadow())
                 .inner_margin(egui::Margin::same(0)),
         )
@@ -3953,7 +3803,7 @@ fn palette_ui(
                         let inner = rect.shrink2(Vec2::new(8.0, 2.0));
                         painter.rect_filled(
                             inner,
-                            CornerRadius::same(8),
+                            CornerRadius::same(CONTROL_RADIUS),
                             if selected {
                                 Theme::alpha(theme.accent, if theme.dark { 34 } else { 26 })
                             } else {
@@ -4135,7 +3985,7 @@ fn button(
     let hot = enabled && response.hovered();
     let down = enabled && response.is_pointer_button_down_on();
     let painter = ui.painter();
-    let radius = CornerRadius::same(8);
+    let radius = CornerRadius::same(CONTROL_RADIUS);
     match kind {
         ButtonKind::Primary => {
             let fill = if !enabled {
@@ -4225,9 +4075,15 @@ fn chip(
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let hot = response.hovered();
     let painter = ui.painter();
-    let radius = CornerRadius::same(13);
+    let radius = CornerRadius::same(CONTROL_RADIUS);
     if selected {
-        painter.rect_filled(rect, radius, theme.accent);
+        painter.rect_filled(rect, radius, theme.accent_soft);
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, theme.accent),
+            egui::StrokeKind::Inside,
+        );
     } else if hot {
         painter.rect_filled(rect, radius, theme.surface_hover);
         painter.rect_stroke(
@@ -4246,7 +4102,7 @@ fn chip(
         );
     }
     let fg = if selected {
-        theme.on_accent
+        theme.accent
     } else if hot {
         theme.text
     } else {
@@ -4276,7 +4132,7 @@ fn notice(ui: &mut egui::Ui, theme: &Theme, icon: Icon, color: egui::Color32, te
     egui::Frame::new()
         .fill(Theme::alpha(color, if theme.dark { 26 } else { 20 }))
         .stroke(Stroke::new(1.0_f32, Theme::alpha(color, 80)))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(CONTROL_RADIUS))
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -4300,7 +4156,11 @@ fn badge(ui: &mut egui::Ui, _theme: &Theme, text: &str, color: egui::Color32) ->
     let size = Vec2::new(galley.size().x + 16.0, 20.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(5), Theme::alpha(color, 34));
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(CONTROL_RADIUS),
+        Theme::alpha(color, 34),
+    );
     painter.text(rect.center(), Align2::CENTER_CENTER, text, font, color);
     response
 }
@@ -4319,44 +4179,40 @@ fn dialog_shell<T>(
 ) -> (T, bool) {
     use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Vec2};
     let modal = egui::Modal::new(egui::Id::new(id))
-        .backdrop_color(if theme.dark {
-            egui::Color32::from_black_alpha(140)
-        } else {
-            egui::Color32::from_black_alpha(70)
-        })
+        .backdrop_color(egui::Color32::from_black_alpha(48))
         .frame(
             egui::Frame::new()
                 .fill(theme.surface)
                 .stroke(egui::Stroke::new(1.0_f32, theme.border_strong))
-                .corner_radius(CornerRadius::same(14))
+                .corner_radius(CornerRadius::same(6))
                 .shadow(theme.modal_shadow())
-                .inner_margin(egui::Margin::symmetric(24, 20)),
+                .inner_margin(egui::Margin::symmetric(22, 18)),
         )
         .show(ctx, |ui| {
             ui.set_width(width);
-            let (header, _) = ui.allocate_exact_size(Vec2::new(width, 46.0), Sense::hover());
+            let (header, _) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::hover());
             let painter = ui.painter().clone();
-            let tile = Rect::from_min_size(header.min + Vec2::new(0.0, 4.0), Vec2::splat(36.0));
-            painter.rect_filled(tile, CornerRadius::same(10), theme.accent_soft);
-            icons::paint(&painter, tile.shrink(9.0), theme.accent, icon);
-            let text_x = tile.right() + 12.0;
+            let tile = Rect::from_min_size(header.min + Vec2::new(0.0, 3.0), Vec2::splat(28.0));
+            painter.rect_filled(tile, CornerRadius::same(CONTROL_RADIUS), theme.accent_soft);
+            icons::paint(&painter, tile.shrink(7.0), theme.accent, icon);
+            let text_x = tile.right() + 11.0;
             painter.text(
-                Pos2::new(text_x, header.top() + 14.0),
+                Pos2::new(text_x, header.top() + 13.0),
                 Align2::LEFT_CENTER,
                 title,
-                FontId::proportional(18.0),
+                FontId::proportional(16.5),
                 theme.text,
             );
             painter.text(
-                Pos2::new(text_x, header.top() + 34.0),
+                Pos2::new(text_x, header.top() + 30.0),
                 Align2::LEFT_CENTER,
                 subtitle,
-                FontId::proportional(11.5),
+                FontId::proportional(11.0),
                 theme.muted,
             );
             let close_rect = Rect::from_center_size(
-                Pos2::new(header.right() - 15.0, header.top() + 19.0),
-                Vec2::splat(30.0),
+                Pos2::new(header.right() - 14.0, header.top() + 16.0),
+                Vec2::splat(26.0),
             );
             let close = ui.interact(
                 close_rect,
@@ -4369,21 +4225,21 @@ fn dialog_shell<T>(
             if close_hot > 0.0 {
                 painter.rect_filled(
                     close_rect,
-                    CornerRadius::same(8),
+                    CornerRadius::same(CONTROL_RADIUS),
                     Theme::alpha(theme.surface_hover, (close_hot * 255.0) as u8),
                 );
             }
             icons::paint(
                 &painter,
-                Rect::from_center_size(close_rect.center(), Vec2::splat(13.0)),
+                Rect::from_center_size(close_rect.center(), Vec2::splat(12.0)),
                 color_mix(theme.muted, theme.text, close_hot),
                 Icon::Close,
             );
             let close = close.on_hover_text("关闭 (Esc)");
             let close_clicked = close.clicked();
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             hairline(ui, theme);
-            ui.add_space(16.0);
+            ui.add_space(14.0);
             let inner = add_contents(ui);
             (inner, close_clicked)
         });
@@ -4404,25 +4260,29 @@ fn action_card(
 ) -> egui::Response {
     use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Vec2};
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 54.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 50.0), Sense::click());
     let hot = ui
         .ctx()
         .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.1);
     let painter = ui.painter();
     let fill = color_mix(theme.window_bg, theme.surface_hover, hot);
-    painter.rect_filled(rect, CornerRadius::same(10), fill);
+    painter.rect_filled(rect, CornerRadius::same(CONTROL_RADIUS), fill);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(10),
+        CornerRadius::same(CONTROL_RADIUS),
         Stroke::new(1.0_f32, color_mix(theme.border, theme.border_strong, hot)),
         egui::StrokeKind::Inside,
     );
     let tile = Rect::from_center_size(
-        Pos2::new(rect.left() + 29.0, rect.center().y),
-        Vec2::splat(30.0),
+        Pos2::new(rect.left() + 27.0, rect.center().y),
+        Vec2::splat(28.0),
     );
-    painter.rect_filled(tile, CornerRadius::same(8), Theme::alpha(icon_color, 34));
-    icons::paint(painter, tile.shrink(8.0), icon_color, icon);
+    painter.rect_filled(
+        tile,
+        CornerRadius::same(CONTROL_RADIUS),
+        Theme::alpha(icon_color, 34),
+    );
+    icons::paint(painter, tile.shrink(7.5), icon_color, icon);
     let tx = tile.right() + 12.0;
     painter.text(
         Pos2::new(tx, rect.center().y - 8.5),
@@ -4479,10 +4339,10 @@ fn theme_card(
     } else {
         color_mix(theme.window_bg, theme.surface_hover, hot)
     };
-    painter.rect_filled(rect, CornerRadius::same(10), fill);
+    painter.rect_filled(rect, CornerRadius::same(5), fill);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(10),
+        CornerRadius::same(5),
         Stroke::new(
             if selected { 1.5_f32 } else { 1.0_f32 },
             if selected {
@@ -4507,10 +4367,10 @@ fn theme_card(
         scheme.foreground[1],
         scheme.foreground[2],
     );
-    painter.rect_filled(swatch, CornerRadius::same(6), bg);
+    painter.rect_filled(swatch, CornerRadius::same(CONTROL_RADIUS), bg);
     painter.rect_stroke(
         swatch,
-        CornerRadius::same(6),
+        CornerRadius::same(CONTROL_RADIUS),
         Stroke::new(1.0_f32, Theme::alpha(fg, 70)),
         egui::StrokeKind::Inside,
     );
@@ -4538,7 +4398,7 @@ fn theme_card(
     );
     if selected {
         let mark = Pos2::new(rect.right() - 20.0, rect.center().y);
-        painter.circle_filled(mark, 8.0, theme.accent);
+        painter.circle_filled(mark, 7.0, theme.accent);
         icons::paint(
             painter,
             Rect::from_center_size(mark, Vec2::splat(11.0)),
@@ -4851,23 +4711,21 @@ struct ChromeActions {
     drag_start: Option<(u64, String, (f32, f32))>,
     close_tab: Option<usize>,
     open_new_tab: bool,
-    split_right: bool,
-    split_down: bool,
 }
 
-/// Draw the integrated window chrome (40px) and the workbench tab row (36px).
-/// The chrome spans the whole window; the tab row starts to the right of the
-/// sidebar. Caption buttons are flush at the top-right, themed like the rest.
+/// Draw the flat title bar, the minimal tab strip and the window-drag zones.
+/// The chrome spans the full window; the tab strip starts to the right of the
+/// sidebar. Caption buttons stay flush at the top-right like a native window.
 fn paint_chrome(
     ui: &mut egui::Ui,
     chips: &[TabChip],
     active: usize,
     theme: &Theme,
     maximized: bool,
-    sidebar_open: bool,
+    _sidebar_open: bool,
     sidebar_total: f32,
 ) -> ChromeActions {
-    use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Vec2};
+    use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
     let mut actions = ChromeActions::default();
     let width = ui.ctx().content_rect().width().max(1.0);
@@ -4875,31 +4733,32 @@ fn paint_chrome(
     let painter = ui.painter().clone();
     let mid = CHROME_HEIGHT / 2.0;
 
-    // ---- title bar (36px, canvas tone) ---------------------------------------
-    let chrome = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, CHROME_HEIGHT));
-    painter.rect_filled(chrome, 0.0, theme.window_bg);
-
-    // brand: 16px app icon + kubeterm + version
-    let logo = Rect::from_center_size(Pos2::new(16.0 + 8.0, mid), Vec2::splat(16.0));
-    icons::paint_logo(&painter, logo, theme.accent, theme.on_accent);
-    let word = painter.text(
-        Pos2::new(logo.right() + 8.0, mid),
+    // ---- title bar: prompt wordmark on warm paper -----------------------------
+    let titlebar = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, CHROME_HEIGHT));
+    painter.rect_filled(titlebar, 0.0, theme.bar_bg);
+    painter.hline(
+        titlebar.x_range(),
+        titlebar.bottom() - 0.5,
+        Stroke::new(1.0_f32, theme.divider),
+    );
+    let prompt = painter.text(
+        Pos2::new(15.0, mid),
         Align2::LEFT_CENTER,
-        "kubeterm",
-        FontId::proportional(13.5),
+        ">_",
+        FontId::monospace(15.0),
         theme.text,
     );
     painter.text(
-        Pos2::new(word.right() + 6.0, mid + 0.5),
+        Pos2::new(prompt.right() + 8.0, mid),
         Align2::LEFT_CENTER,
-        format!("v{}", env!("CARGO_PKG_VERSION")),
-        FontId::proportional(11.5),
-        theme.faint,
+        "Kubeterm",
+        FontId::proportional(14.0),
+        theme.text,
     );
 
-    // caption buttons flush against the top-right corner
+    // ---- caption buttons flush right ------------------------------------------
     let cap_w = 46.0_f32;
-    let cap_x = width - 3.0 * cap_w;
+    let cap_x = (width - 3.0 * cap_w).max(0.0);
     let cap_icons: [(Icon, &str); 3] = [
         (Icon::Minimize, "最小化"),
         (
@@ -4937,7 +4796,7 @@ fn paint_chrome(
         };
         icons::paint(
             &painter,
-            Rect::from_center_size(rect.center(), Vec2::splat(12.0)),
+            Rect::from_center_size(rect.center(), Vec2::splat(11.0)),
             fg,
             *icon,
         );
@@ -4952,236 +4811,43 @@ fn paint_chrome(
         }
     }
 
-    // Four layout toggles, then a 12px spacer before the caption buttons.
-    let toggle_size = 24.0_f32;
-    let toggle_gap = 2.0_f32;
-    let group_w = 4.0 * toggle_size + 3.0 * toggle_gap;
-    let group_left = cap_x - 12.0 - group_w;
-    let toggles: [(Icon, &str, u8, bool); 4] = [
-        (
-            Icon::Sidebar,
-            "显示 / 隐藏侧栏 (Ctrl+Shift+B)",
-            0,
-            sidebar_open,
-        ),
-        (Icon::SplitRight, "左右分屏 (Ctrl+Shift+D)", 1, false),
-        (Icon::SplitDown, "上下分屏 (Ctrl+Shift+E)", 2, false),
-        (Icon::Search, "命令面板 (Ctrl+Shift+P)", 3, false),
-    ];
-    for (i, (icon, tip, kind, is_on)) in toggles.iter().enumerate() {
-        let rect = Rect::from_min_size(
-            Pos2::new(
-                group_left + i as f32 * (toggle_size + toggle_gap),
-                mid - toggle_size / 2.0,
-            ),
-            Vec2::splat(toggle_size),
+    // A little titlebar drag zone; double-click maximises, just like a native bar.
+    if cap_x > 1.0 {
+        let title_drag = Rect::from_min_size(Pos2::ZERO, Vec2::new(cap_x, CHROME_HEIGHT));
+        let response = ui.interact(
+            title_drag,
+            egui::Id::new("titlebar-drag"),
+            Sense::click_and_drag(),
         );
-        let id = egui::Id::new(("layout-toggle", kind));
-        let response = ui.interact(rect, id, Sense::click());
-        let hover = ui
-            .ctx()
-            .animate_bool_with_time(id.with("hover"), response.hovered(), 0.1);
-        if hover > 0.0 {
-            painter.rect_filled(
-                rect,
-                CornerRadius::same(6),
-                Theme::alpha(theme.surface_hover, (hover * 255.0) as u8),
-            );
+        if response.double_clicked() {
+            actions.window_maximize = true;
         }
-        icons::paint(
-            &painter,
-            Rect::from_center_size(rect.center(), Vec2::splat(15.0)),
-            color_mix(
-                if *is_on { theme.accent } else { theme.muted },
-                theme.text,
-                hover,
-            ),
-            *icon,
-        );
-        if response.on_hover_text(*tip).clicked() {
-            match kind {
-                0 => actions.toggle_sidebar = true,
-                1 => actions.split_right = true,
-                2 => actions.split_down = true,
-                _ => actions.open_palette = true,
-            }
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            actions.window_drag = true;
         }
     }
 
-    // ---- tab row at the top of the terminal island ---------------------------
+    // ---- tab strip, on the white workspace surface ----------------------------
     let row = Rect::from_min_size(
-        Pos2::new(sidebar_total, CHROME_HEIGHT + GUTTER),
-        Vec2::new(
-            (width - sidebar_total - WINDOW_PAD).max(1.0),
-            TAB_ROW_HEIGHT,
-        ),
+        Pos2::new(sidebar_total, CHROME_HEIGHT),
+        Vec2::new((width - sidebar_total).max(1.0), TAB_ROW_HEIGHT),
     );
-    painter.rect_filled(
-        row,
-        CornerRadius {
-            nw: ISLAND_RADIUS,
-            ne: ISLAND_RADIUS,
-            sw: 0,
-            se: 0,
-        },
-        theme.terminal_bg,
-    );
+    painter.rect_filled(row, 0.0, theme.terminal_bg);
     painter.hline(
         row.x_range(),
         row.bottom() - 0.5,
-        egui::Stroke::new(1.0_f32, theme.divider),
+        Stroke::new(1.0_f32, theme.divider),
     );
 
-    // Right-hand controls are right-aligned: +, split, ... menu.
-    let ctrl_w = 28.0_f32;
-    let ctrl_gap = 4.0_f32;
+    // Right-hand controls: New tab and the command palette. Everything else has
+    // a shortcut and lives in the palette, keeping the strip as quiet as the
+    // reference.
+    let ctrl_w = 26.0_f32;
+    let ctrl_gap = 2.0_f32;
     let ctrl_right = row.right() - 8.0;
-    let ctrl_left = ctrl_right - (3.0 * ctrl_w + 2.0 * ctrl_gap);
-    let bound = ctrl_left - 6.0;
-
-    let text_font = FontId::proportional(13.0);
-    let ns_font = FontId::proportional(11.5);
-    let mut x = row.left() + 6.0;
-    for (index, chip) in chips.iter().enumerate() {
-        let name_galley = painter.layout_no_wrap(chip.name.clone(), text_font.clone(), theme.text);
-        let ns_galley = chip
-            .namespace
-            .as_ref()
-            .map(|ns| painter.layout_no_wrap(format!("· {ns}"), ns_font.clone(), theme.muted));
-        let ns_w = ns_galley.as_ref().map(|g| g.size().x + 6.0).unwrap_or(0.0);
-        let content_w = 10.0 + 14.0 + 7.0 + name_galley.size().x + ns_w + 10.0 + 22.0;
-        let tab_w = content_w.min(250.0).max(84.0);
-        if x + tab_w > bound {
-            break;
-        }
-        let rect = Rect::from_min_size(Pos2::new(x, row.top()), Vec2::new(tab_w, TAB_ROW_HEIGHT));
-        let response = ui.interact(
-            rect,
-            egui::Id::new(("tab", chip.id)),
-            Sense::click_and_drag(),
-        );
-        let is_active = index == active;
-        let hover = ui.ctx().animate_bool_with_time(
-            egui::Id::new(("tab-hover", chip.id)),
-            response.hovered(),
-            0.12,
-        );
-        // subtle vertical separator between tabs (behind the active fill)
-        if index > 0 {
-            painter.vline(
-                rect.left() - 1.0,
-                egui::Rangef::new(rect.top() + 10.0, rect.bottom() - 10.0),
-                egui::Stroke::new(1.0_f32, theme.divider),
-            );
-        }
-        if is_active {
-            // bg_selected + 2px accent_primary bar spanning the tab width
-            painter.rect_filled(rect, 0.0, theme.tab_active);
-            painter.rect_filled(
-                Rect::from_min_size(rect.min, Vec2::new(rect.width(), 2.0)),
-                0.0,
-                theme.accent,
-            );
-        } else if hover > 0.0 {
-            painter.rect_filled(
-                rect,
-                0.0,
-                Theme::alpha(theme.tab_hover, (hover * 255.0) as u8),
-            );
-        }
-
-        let tab_color = chip.color.unwrap_or(theme.accent);
-        let tint = if is_active { 1.0 } else { 0.72 + 0.28 * hover };
-        icons::paint(
-            &painter,
-            Rect::from_center_size(
-                Pos2::new(rect.left() + 10.0 + 7.0, rect.center().y + 0.5),
-                Vec2::splat(14.0),
-            ),
-            tab_color.gamma_multiply(tint),
-            chip.kind.icon(),
-        );
-
-        let name_color = if is_active {
-            theme.text
-        } else {
-            color_mix(theme.muted, theme.text, hover)
-        };
-        let name_x = rect.left() + 31.0;
-        let name_w = name_galley.size().x;
-        painter
-            .with_clip_rect(Rect::from_min_max(
-                Pos2::new(name_x, rect.top()),
-                Pos2::new(rect.right() - 24.0, rect.bottom()),
-            ))
-            .galley(
-                Pos2::new(name_x, rect.center().y - name_galley.size().y / 2.0),
-                name_galley.clone(),
-                name_color,
-            );
-        if let Some(galley) = ns_galley {
-            let ns_x = name_x + name_w + 6.0;
-            painter
-                .with_clip_rect(Rect::from_min_max(
-                    Pos2::new(ns_x, rect.top()),
-                    Pos2::new(rect.right() - 22.0, rect.bottom()),
-                ))
-                .galley(
-                    Pos2::new(ns_x, rect.center().y - galley.size().y / 2.0),
-                    galley,
-                    theme.muted,
-                );
-        }
-
-        let close_rect = Rect::from_center_size(
-            Pos2::new(rect.right() - 14.0, rect.center().y),
-            Vec2::new(20.0, 20.0),
-        );
-        let close_response = ui.interact(
-            close_rect,
-            egui::Id::new(("tab-close", chip.id)),
-            Sense::click(),
-        );
-        let visible = if is_active { 1.0 } else { hover };
-        if visible > 0.02 {
-            if close_response.hovered() {
-                painter.circle_filled(close_rect.center(), 8.0, theme.tab_close_hot);
-            }
-            icons::paint(
-                &painter,
-                Rect::from_center_size(close_rect.center(), Vec2::splat(10.0)),
-                Theme::alpha(
-                    if close_response.hovered() {
-                        theme.text
-                    } else {
-                        theme.muted
-                    },
-                    (visible * 255.0) as u8,
-                ),
-                Icon::Close,
-            );
-        }
-        if close_response.clicked() && (is_active || response.hovered()) {
-            actions.close_tab = Some(index);
-        } else if response.clicked() {
-            actions.switched = Some(index);
-        }
-        if response.drag_started_by(egui::PointerButton::Primary) {
-            let local = response
-                .interact_pointer_pos()
-                .map(|pos| (pos.x, pos.y))
-                .unwrap_or((0.0, 0.0));
-            let title = match &chip.namespace {
-                Some(ns) => format!("{} · {ns}", chip.name),
-                None => chip.name.clone(),
-            };
-            actions.drag_start = Some((chip.id, title, local));
-        }
-        x += tab_w + 6.0;
-    }
-
-    // right-hand tab-row controls: + / split / ... menu
-    for i in 0..3usize {
+    let ctrl_left = ctrl_right - (2.0 * ctrl_w + ctrl_gap);
+    let bound = ctrl_left - 8.0;
+    for i in 0..2usize {
         let rect = Rect::from_center_size(
             Pos2::new(
                 ctrl_left + i as f32 * (ctrl_w + ctrl_gap) + ctrl_w / 2.0,
@@ -5197,79 +4863,162 @@ fn paint_chrome(
         if hover > 0.0 {
             painter.rect_filled(
                 rect,
-                CornerRadius::same(6),
+                CornerRadius::same(CONTROL_RADIUS),
                 Theme::alpha(theme.surface_hover, (hover * 255.0) as u8),
             );
         }
-        let fg = color_mix(theme.muted, theme.text, hover);
-        if i == 2 {
-            painter.text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                "…",
-                FontId::proportional(15.0),
-                fg,
-            );
-        } else {
-            icons::paint(
-                &painter,
-                Rect::from_center_size(rect.center(), Vec2::splat(15.0)),
-                fg,
-                if i == 0 { Icon::Plus } else { Icon::SplitRight },
-            );
-        }
+        icons::paint(
+            &painter,
+            Rect::from_center_size(rect.center(), Vec2::splat(14.0)),
+            color_mix(theme.muted, theme.text, hover),
+            if i == 0 { Icon::Plus } else { Icon::More },
+        );
         if response
-            .on_hover_text(match i {
-                0 => "新建标签 (Ctrl+Shift+T)",
-                1 => "左右分屏 (Ctrl+Shift+D)",
-                _ => "更多命令 (Ctrl+Shift+P)",
+            .on_hover_text(if i == 0 {
+                "新建标签 (Ctrl+Shift+T)"
+            } else {
+                "命令面板 (Ctrl+Shift+P)"
             })
             .clicked()
         {
-            match i {
-                0 => actions.open_new_tab = true,
-                1 => actions.split_right = true,
-                _ => actions.open_palette = true,
+            if i == 0 {
+                actions.open_new_tab = true;
+            } else {
+                actions.open_palette = true;
             }
         }
     }
 
-    // Island outline: rounded top corners (tab row fill) and a hairline around the
-    // whole terminal island, drawn after its content so it stays visible.
-    let island_rect = Rect::from_min_max(
-        row.min,
-        Pos2::new(
-            row.max.x,
-            ui.ctx().content_rect().height() - WINDOW_PAD - STATUS_HEIGHT - GUTTER,
-        ),
-    );
-    painter.rect_stroke(
-        island_rect,
-        CornerRadius::same(ISLAND_RADIUS),
-        egui::Stroke::new(1.0_f32, theme.border),
-        egui::StrokeKind::Inside,
-    );
-
-    // ---- window drag zones (complements of the controls) --------------------
-    let mut zones = Vec::new();
-    if group_left > 12.0 {
-        zones.push(Rect::from_min_max(
-            Pos2::new(0.0, 0.0),
-            Pos2::new(group_left - 6.0, CHROME_HEIGHT),
-        ));
-    }
-    if x + 8.0 < ctrl_left {
-        zones.push(Rect::from_min_max(
-            Pos2::new(x + 2.0, row.top()),
-            Pos2::new(ctrl_left, row.bottom()),
-        ));
-    }
-    for (i, zone) in zones.iter().enumerate() {
+    let text_font = FontId::proportional(12.5);
+    let tab_h = 28.0_f32;
+    let tab_top = row.top() + (TAB_ROW_HEIGHT - tab_h) / 2.0;
+    let mut x = row.left() + 10.0;
+    for (index, chip) in chips.iter().enumerate() {
+        let name_galley = painter.layout_no_wrap(chip.name.clone(), text_font.clone(), theme.text);
+        let tab_w = (9.0 + 14.0 + 6.0 + name_galley.size().x + 8.0 + 18.0).clamp(80.0, 220.0);
+        if x + tab_w > bound {
+            break;
+        }
+        let rect = Rect::from_min_size(Pos2::new(x, tab_top), Vec2::new(tab_w, tab_h));
         let response = ui.interact(
-            *zone,
-            egui::Id::new(("chrome-drag", i)),
+            rect,
+            egui::Id::new(("tab", chip.id)),
             Sense::click_and_drag(),
         );
+        let is_active = index == active;
+        let hover = ui.ctx().animate_bool_with_time(
+            egui::Id::new(("tab-hover", chip.id)),
+            response.hovered(),
+            0.1,
+        );
+        let radius = CornerRadius::same(CONTROL_RADIUS);
+        painter.rect_filled(
+            rect,
+            radius,
+            if is_active {
+                theme.tab_active
+            } else if hover > 0.0 {
+                Theme::alpha(theme.surface_hover, (hover * 255.0) as u8)
+            } else {
+                theme.surface
+            },
+        );
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(
+                1.0_f32,
+                if is_active {
+                    theme.accent
+                } else if hover > 0.0 {
+                    color_mix(theme.border, theme.border_strong, hover)
+                } else {
+                    theme.border
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+
+        icons::paint(
+            &painter,
+            Rect::from_center_size(
+                Pos2::new(rect.left() + 9.0 + 7.0, rect.center().y),
+                Vec2::splat(13.0),
+            ),
+            if is_active {
+                theme.accent
+            } else {
+                color_mix(theme.muted, theme.text, hover)
+            },
+            chip.kind.icon(),
+        );
+        let name_x = rect.left() + 28.0;
+        painter
+            .with_clip_rect(Rect::from_min_max(
+                Pos2::new(name_x, rect.top()),
+                Pos2::new(rect.right() - 20.0, rect.bottom()),
+            ))
+            .galley(
+                Pos2::new(name_x, rect.center().y - name_galley.size().y / 2.0),
+                name_galley,
+                if is_active {
+                    theme.text
+                } else {
+                    color_mix(theme.muted, theme.text, hover)
+                },
+            );
+
+        let close_rect = Rect::from_center_size(
+            Pos2::new(rect.right() - 12.0, rect.center().y),
+            Vec2::new(18.0, 18.0),
+        );
+        let close_response = ui.interact(
+            close_rect,
+            egui::Id::new(("tab-close", chip.id)),
+            Sense::click(),
+        );
+        let visible = response.hovered() || close_response.hovered();
+        if visible {
+            if close_response.hovered() {
+                painter.rect_filled(close_rect, CornerRadius::same(3), theme.tab_close_hot);
+            }
+            icons::paint(
+                &painter,
+                Rect::from_center_size(close_rect.center(), Vec2::splat(9.0)),
+                if close_response.hovered() {
+                    theme.text
+                } else {
+                    theme.muted
+                },
+                Icon::Close,
+            );
+        }
+        if close_response.clicked() {
+            actions.close_tab = Some(index);
+        } else if response.clicked() {
+            actions.switched = Some(index);
+        }
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            let local = response
+                .interact_pointer_pos()
+                .map(|pos| (pos.x, pos.y))
+                .unwrap_or((0.0, 0.0));
+            let title = match &chip.namespace {
+                Some(ns) => format!("{} · {ns}", chip.name),
+                None => chip.name.clone(),
+            };
+            actions.drag_start = Some((chip.id, title, local));
+        }
+        x += tab_w + 4.0;
+    }
+
+    // The empty part of the tab strip also drags the window.
+    if x + 8.0 < bound {
+        let zone = Rect::from_min_max(
+            Pos2::new(x + 2.0, row.top()),
+            Pos2::new(bound, row.bottom()),
+        );
+        let response = ui.interact(zone, egui::Id::new("tabrow-drag"), Sense::click_and_drag());
         if response.double_clicked() {
             actions.window_maximize = true;
         }
@@ -5282,16 +5031,8 @@ fn paint_chrome(
 }
 
 // ---------------------------------------------------------------------------
-// Workbench rail + sidebar
+// Minimal stacked sidebar: Sessions above Connections, SETTINGS in the footer
 // ---------------------------------------------------------------------------
-
-#[derive(Default)]
-struct RailActions {
-    toggle_page: Option<SidebarPage>,
-    open_logs: bool,
-    open_settings: bool,
-    open_help: bool,
-}
 
 #[derive(Default)]
 struct SidebarActions {
@@ -5300,148 +5041,12 @@ struct SidebarActions {
     open_new_tab: bool,
     open_connection: Option<usize>,
     open_import: bool,
-    open_local: bool,
-    refresh: bool,
-    toggle_sort: bool,
+    open_settings: bool,
+    open_help: bool,
     open_palette: bool,
 }
 
-fn rail_button(
-    ui: &mut egui::Ui,
-    painter: &egui::Painter,
-    theme: &Theme,
-    rect: egui::Rect,
-    icon: Icon,
-    active: bool,
-    tip: &str,
-) -> bool {
-    use egui::{CornerRadius, Sense, Vec2};
-    let id = egui::Id::new(("rail", tip));
-    let response = ui.interact(rect, id, Sense::click());
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(id.with("hover"), response.hovered(), 0.1);
-    if hover > 0.0 {
-        painter.rect_filled(
-            rect,
-            CornerRadius::same(8),
-            Theme::alpha(theme.surface_hover, (hover * 255.0) as u8),
-        );
-    }
-    icons::paint(
-        painter,
-        egui::Rect::from_center_size(rect.center(), Vec2::splat(20.0)),
-        if active {
-            theme.text
-        } else {
-            color_mix(theme.muted, theme.text, hover)
-        },
-        icon,
-    );
-    response.on_hover_text(tip).clicked()
-}
-
-fn paint_rail(
-    ui: &mut egui::Ui,
-    theme: &Theme,
-    sidebar: &SidebarState,
-    sidebar_visible: bool,
-) -> RailActions {
-    use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Vec2};
-    let mut actions = RailActions::default();
-    let screen = ui.ctx().content_rect();
-    let height = (screen.height() - CHROME_HEIGHT - GUTTER - WINDOW_PAD).max(1.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(RAIL_WIDTH, height), Sense::hover());
-    let painter = ui.painter().clone();
-    // floating rail island
-    painter.rect_filled(rect, CornerRadius::same(ISLAND_RADIUS), theme.surface);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(ISLAND_RADIUS),
-        egui::Stroke::new(1.0_f32, theme.border),
-        egui::StrokeKind::Inside,
-    );
-    let cx = rect.center().x;
-    let at = |i: usize| {
-        Rect::from_center_size(
-            Pos2::new(cx, rect.top() + 10.0 + 18.0 + i as f32 * 38.0),
-            Vec2::splat(36.0),
-        )
-    };
-    let sessions_active = sidebar_visible && sidebar.page == SidebarPage::Sessions;
-    let connections_active = sidebar_visible && sidebar.page == SidebarPage::Connections;
-    if rail_button(
-        ui,
-        &painter,
-        theme,
-        at(0),
-        Icon::Terminal,
-        sessions_active,
-        "会话 (Ctrl+Shift+B)",
-    ) {
-        actions.toggle_page = Some(SidebarPage::Sessions);
-    }
-    if rail_button(
-        ui,
-        &painter,
-        theme,
-        at(1),
-        Icon::Cluster,
-        connections_active,
-        "集群连接",
-    ) {
-        actions.toggle_page = Some(SidebarPage::Connections);
-    }
-    if rail_button(ui, &painter, theme, at(2), Icon::Logs, false, "日志面板") {
-        actions.open_logs = true;
-    }
-    // active indicator: a 3x20 rounded accent pill flush against the rail's left edge
-    let active_index = if sessions_active {
-        Some(0usize)
-    } else if connections_active {
-        Some(1usize)
-    } else {
-        None
-    };
-    if let Some(i) = active_index {
-        let cy = at(i).center().y;
-        painter.rect_filled(
-            Rect::from_min_size(Pos2::new(rect.left(), cy - 10.0), Vec2::new(3.0, 20.0)),
-            CornerRadius::same(2),
-            theme.accent,
-        );
-    }
-
-    let bottom_cy = rect.bottom() - 20.0;
-    let settings_rect = Rect::from_center_size(Pos2::new(cx, bottom_cy - 38.0), Vec2::splat(36.0));
-    let help_rect = Rect::from_center_size(Pos2::new(cx, bottom_cy), Vec2::splat(36.0));
-    if rail_button(
-        ui,
-        &painter,
-        theme,
-        settings_rect,
-        Icon::Settings,
-        false,
-        "设置",
-    ) {
-        actions.open_settings = true;
-    }
-    if rail_button(
-        ui,
-        &painter,
-        theme,
-        help_rect,
-        Icon::Keyboard,
-        false,
-        "快捷键与手势",
-    ) {
-        actions.open_help = true;
-    }
-    let _ = Align2::LEFT_CENTER;
-    actions
-}
-
-/// Optional environment badge for a connection card.
+/// Optional environment hint shown as a tiny quiet caption on a connection card.
 #[derive(Clone, Copy)]
 enum EnvKind {
     Prod,
@@ -5458,7 +5063,6 @@ fn env_kind(connection: &config::Connection) -> Option<EnvKind> {
             _ => {}
         }
     }
-    // Friendly fallback for connection names like 生产集群 A / 预发环境 / 测试集群.
     let name = connection.file.name.to_lowercase();
     if name.contains("prod") || name.contains("生产") {
         Some(EnvKind::Prod)
@@ -5469,41 +5073,6 @@ fn env_kind(connection: &config::Connection) -> Option<EnvKind> {
     } else {
         None
     }
-}
-
-/// Paints a compact semantic pill right-aligned at `right`; returns its left edge.
-fn draw_env_badge(
-    painter: &egui::Painter,
-    theme: &Theme,
-    right: f32,
-    cy: f32,
-    kind: EnvKind,
-) -> f32 {
-    use egui::{CornerRadius, FontId, Pos2, Rect, Vec2};
-    let (label, fg, bg, bd) = match kind {
-        EnvKind::Prod => ("Prod", theme.green_fg, theme.green_bg, theme.green_bd),
-        EnvKind::Staging => ("Staging", theme.amber_fg, theme.amber_bg, theme.amber_bd),
-        EnvKind::Testing => ("Testing", theme.blue_fg, theme.blue_bg, theme.blue_bd),
-    };
-    let galley = painter.layout_no_wrap(label.to_string(), FontId::proportional(10.5), fg);
-    let w = galley.size().x + 14.0;
-    let rect = Rect::from_min_size(Pos2::new(right - w, cy - 9.0), Vec2::new(w, 18.0));
-    painter.rect_filled(rect, CornerRadius::same(6), bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(6),
-        egui::Stroke::new(1.0_f32, bd),
-        egui::StrokeKind::Inside,
-    );
-    painter.galley(
-        Pos2::new(
-            rect.center().x - galley.size().x / 2.0,
-            rect.center().y - galley.size().y / 2.0,
-        ),
-        galley,
-        fg,
-    );
-    rect.left()
 }
 
 fn sidebar_icon_button(
@@ -5523,7 +5092,7 @@ fn sidebar_icon_button(
     if hover > 0.0 {
         painter.rect_filled(
             rect,
-            CornerRadius::same(6),
+            CornerRadius::same(CONTROL_RADIUS),
             Theme::alpha(theme.surface_hover, (hover * 255.0) as u8),
         );
     }
@@ -5536,6 +5105,32 @@ fn sidebar_icon_button(
     response.on_hover_text(tip).clicked()
 }
 
+/// Heading used by both sidebar shelves: label, quiet count, optional action.
+fn sidebar_heading(
+    painter: &egui::Painter,
+    theme: &Theme,
+    left: f32,
+    cy: f32,
+    title: &str,
+    count: usize,
+) {
+    use egui::{Align2, FontId, Pos2};
+    let title_rect = painter.text(
+        Pos2::new(left, cy),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(12.0),
+        theme.muted,
+    );
+    painter.text(
+        Pos2::new(title_rect.right() + 4.0, cy + 0.5),
+        Align2::LEFT_CENTER,
+        format!("({count})"),
+        FontId::proportional(11.0),
+        theme.faint,
+    );
+}
+
 fn paint_sidebar(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -5545,639 +5140,579 @@ fn paint_sidebar(
     connections: &[config::Connection],
     actions: &mut SidebarActions,
 ) {
-    use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Vec2};
+    use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
     let screen = ui.ctx().content_rect();
-    let height = (screen.height() - CHROME_HEIGHT - GUTTER - WINDOW_PAD).max(1.0);
+    let height = (screen.height() - CHROME_HEIGHT).max(1.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(SIDEBAR_WIDTH, height), Sense::hover());
     let painter = ui.painter().clone();
-    // floating sidebar island
-    painter.rect_filled(rect, CornerRadius::same(ISLAND_RADIUS), theme.surface);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(ISLAND_RADIUS),
-        egui::Stroke::new(1.0_f32, theme.border),
-        egui::StrokeKind::Inside,
-    );
+    painter.rect_filled(rect, 0.0, theme.window_bg);
 
-    let header = Rect::from_min_size(rect.min, Vec2::new(SIDEBAR_WIDTH, TAB_ROW_HEIGHT));
-    let (title, count) = match sidebar.page {
-        SidebarPage::Sessions => ("会话", chips.len()),
-        SidebarPage::Connections => ("连接", connections.len()),
-    };
-    let title_rect = painter.text(
-        Pos2::new(header.left() + 12.0, header.center().y),
-        Align2::LEFT_CENTER,
-        title,
-        FontId::proportional(13.5),
-        theme.text,
+    let footer = Rect::from_min_size(
+        Pos2::new(rect.left(), rect.bottom() - SIDEBAR_FOOTER_HEIGHT),
+        Vec2::new(rect.width(), SIDEBAR_FOOTER_HEIGHT),
     );
-    painter.text(
-        Pos2::new(title_rect.right() + 5.0, header.center().y + 0.5),
-        Align2::LEFT_CENTER,
-        format!("({count})"),
-        FontId::proportional(12.0),
-        theme.faint,
-    );
+    let body_bottom = footer.top();
+    let remaining = (body_bottom - rect.top()).max(1.0);
 
-    // header ghost buttons, laid out right-to-left
-    let btn = 24.0_f32;
-    let bx0 = header.right() - 8.0 - btn;
-    let items: Vec<(Icon, &str)> = match sidebar.page {
-        SidebarPage::Connections => vec![
-            (Icon::More, "更多命令"),
-            (Icon::Sort, "切换排序"),
-            (Icon::Refresh, "刷新"),
-            (Icon::Plus, "导入 kubeconfig"),
-        ],
-        SidebarPage::Sessions => vec![(Icon::Plus, "新建标签")],
-    };
-    for (i, (icon, tip)) in items.iter().enumerate() {
-        let r = Rect::from_min_size(
-            Pos2::new(bx0 - i as f32 * (btn + 2.0), header.center().y - btn / 2.0),
-            Vec2::splat(btn),
-        );
-        if sidebar_icon_button(ui, &painter, theme, r, *icon, tip) {
-            match *tip {
-                "更多命令" => actions.open_palette = true,
-                "切换排序" => actions.toggle_sort = true,
-                "刷新" => actions.refresh = true,
-                "导入 kubeconfig" => actions.open_import = true,
-                _ => actions.open_new_tab = true,
-            }
-        }
+    // Sessions get a compact top shelf sized to its contents, capped at 42% of
+    // the body so Connections always stays useful even with dozens of tabs.
+    let session_desired = 36.0 + chips.len() as f32 * (SIDEBAR_CARD_HEIGHT + 4.0) + 8.0;
+    let sessions_h = session_desired
+        .clamp(92.0, (remaining * 0.42).max(92.0))
+        .min(remaining);
+    let sessions_bottom = rect.top() + sessions_h;
+    let header_cy = rect.top() + 18.0;
+
+    sidebar_heading(
+        &painter,
+        theme,
+        rect.left() + 12.0,
+        header_cy,
+        "Sessions",
+        chips.len(),
+    );
+    let new_tab_rect =
+        Rect::from_center_size(Pos2::new(rect.right() - 22.0, header_cy), Vec2::splat(24.0));
+    if sidebar_icon_button(ui, &painter, theme, new_tab_rect, Icon::Plus, "新建标签") {
+        actions.open_new_tab = true;
     }
-    painter.hline(
-        header.x_range(),
-        header.bottom() - 0.5,
-        egui::Stroke::new(1.0_f32, theme.divider),
-    );
 
-    // filter box: 30px tall, bg_input, border_strong, 6px radius
-    let search = Rect::from_min_size(
-        Pos2::new(rect.left() + 10.0, header.bottom() + 10.0),
-        Vec2::new(SIDEBAR_WIDTH - 20.0, 30.0),
-    );
-    painter.rect_filled(search, CornerRadius::same(CONTROL_RADIUS), theme.field_bg);
-    painter.rect_stroke(
-        search,
-        CornerRadius::same(CONTROL_RADIUS),
-        egui::Stroke::new(1.0_f32, theme.border_strong),
-        egui::StrokeKind::Inside,
-    );
-    icons::paint(
-        &painter,
-        Rect::from_center_size(
-            Pos2::new(search.left() + 15.0, search.center().y),
-            Vec2::splat(13.0),
-        ),
-        theme.muted,
-        Icon::Search,
-    );
-    icons::paint(
-        &painter,
-        Rect::from_center_size(
-            Pos2::new(search.right() - 15.0, search.center().y),
-            Vec2::splat(13.0),
-        ),
-        theme.faint,
-        Icon::Filter,
-    );
-    let hint = match sidebar.page {
-        SidebarPage::Sessions => "过滤会话…",
-        SidebarPage::Connections => "过滤连接... (Ctrl+F)",
-    };
-    let text_rect = Rect::from_min_max(
-        Pos2::new(search.left() + 30.0, search.top() + 2.0),
-        Pos2::new(search.right() - 6.0, search.bottom() - 2.0),
-    );
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(text_rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut sidebar.query)
-                    .id(egui::Id::new("sidebar-filter"))
-                    .frame(egui::Frame::new().inner_margin(egui::Margin::same(0)))
-                    .hint_text(egui::RichText::new(hint).size(12.0).color(theme.faint))
-                    .font(FontId::proportional(12.0))
-                    .desired_width(text_rect.width()),
-            );
-        },
-    );
-
-    let list_top = search.bottom() + 10.0;
-    let list_bottom = rect.bottom() - 8.0;
-    let q = sidebar.query.trim().to_lowercase();
-    let mut y = list_top;
-
-    match sidebar.page {
-        SidebarPage::Sessions => {
-            let mut shown = 0usize;
-            for (index, chip) in chips.iter().enumerate() {
-                let hay = format!(
-                    "{} {}",
-                    chip.name,
-                    chip.namespace.clone().unwrap_or_default()
-                )
-                .to_lowercase();
-                if !q.is_empty() && !hay.contains(&q) {
-                    continue;
-                }
-                if y + 40.0 > list_bottom {
-                    break;
-                }
-                shown += 1;
-                let row = Rect::from_min_size(
-                    Pos2::new(rect.left() + 8.0, y),
-                    Vec2::new(SIDEBAR_WIDTH - 16.0, 40.0),
-                );
-                let is_active = index == active;
-                let response =
-                    ui.interact(row, egui::Id::new(("sidebar-tab", chip.id)), Sense::click());
-                let hover = ui.ctx().animate_bool_with_time(
-                    egui::Id::new(("sidebar-tab-hover", chip.id)),
-                    response.hovered(),
-                    0.1,
-                );
+    // ---- live sessions ---------------------------------------------------------
+    let mut y = rect.top() + 36.0;
+    let sessions_limit = sessions_bottom - 8.0;
+    let step = SIDEBAR_CARD_HEIGHT + 4.0;
+    let mut capacity = (((sessions_limit - y) + 4.0) / step).floor().max(0.0) as usize;
+    if chips.len() > capacity {
+        // Keep one quiet line for the overflow count instead of clipping mid-card.
+        capacity = (((sessions_limit - 18.0 - y) + 4.0) / step)
+            .floor()
+            .max(0.0) as usize;
+    }
+    let mut shown_sessions = 0usize;
+    for (index, chip) in chips.iter().enumerate() {
+        if shown_sessions >= capacity || y + SIDEBAR_CARD_HEIGHT > sessions_limit {
+            break;
+        }
+        shown_sessions += 1;
+        let row = Rect::from_min_size(
+            Pos2::new(rect.left() + 10.0, y),
+            Vec2::new(SIDEBAR_WIDTH - 21.0, SIDEBAR_CARD_HEIGHT),
+        );
+        let is_active = index == active;
+        let response = ui.interact(row, egui::Id::new(("sidebar-tab", chip.id)), Sense::click());
+        let hover = ui.ctx().animate_bool_with_time(
+            egui::Id::new(("sidebar-tab-hover", chip.id)),
+            response.hovered(),
+            0.1,
+        );
+        let radius = CornerRadius::same(CONTROL_RADIUS);
+        painter.rect_filled(
+            row,
+            radius,
+            if hover > 0.0 {
+                theme.surface
+            } else {
+                color_mix(theme.window_bg, theme.surface, 0.7)
+            },
+        );
+        painter.rect_stroke(
+            row,
+            radius,
+            Stroke::new(
+                1.0_f32,
                 if is_active {
-                    painter.rect_filled(
-                        row,
-                        CornerRadius::same(6),
-                        Theme::alpha(theme.accent, if theme.dark { 32 } else { 26 }),
-                    );
-                    painter.rect_filled(
-                        Rect::from_min_size(
-                            Pos2::new(row.left(), row.top() + 9.0),
-                            Vec2::new(2.0, 22.0),
-                        ),
-                        CornerRadius::same(1),
-                        theme.accent,
-                    );
+                    theme.accent
                 } else if hover > 0.0 {
-                    painter.rect_filled(
-                        row,
-                        CornerRadius::same(6),
-                        Theme::alpha(theme.surface_hover, (hover * 255.0) as u8),
-                    );
-                }
-                icons::paint(
-                    &painter,
-                    Rect::from_center_size(
-                        Pos2::new(row.left() + 20.0, row.center().y),
-                        Vec2::splat(15.0),
-                    ),
-                    chip.color
-                        .unwrap_or(theme.accent)
-                        .gamma_multiply(if is_active { 1.0 } else { 0.8 }),
-                    chip.kind.icon(),
-                );
-                let clip = Rect::from_min_max(
-                    Pos2::new(row.left() + 36.0, row.top()),
-                    Pos2::new(row.right() - 28.0, row.bottom()),
-                );
-                let text_color = if is_active {
+                    theme.border_strong
+                } else {
+                    theme.border
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        icons::paint(
+            &painter,
+            Rect::from_center_size(
+                Pos2::new(row.left() + 19.0, row.center().y),
+                Vec2::splat(14.0),
+            ),
+            if is_active {
+                theme.accent
+            } else {
+                color_mix(theme.muted, theme.text, hover * 0.5)
+            },
+            chip.kind.icon(),
+        );
+        let close_rect = Rect::from_center_size(
+            Pos2::new(row.right() - 15.0, row.center().y),
+            Vec2::new(18.0, 18.0),
+        );
+        let close = ui.interact(
+            close_rect,
+            egui::Id::new(("sidebar-close", chip.id)),
+            Sense::click(),
+        );
+        let text_right = row.right()
+            - if response.hovered() || close.hovered() {
+                27.0
+            } else {
+                9.0
+            };
+        let clip = Rect::from_min_max(
+            Pos2::new(row.left() + 34.0, row.top()),
+            Pos2::new(text_right, row.bottom()),
+        );
+        painter.with_clip_rect(clip).text(
+            Pos2::new(row.left() + 34.0, row.top() + 14.0),
+            Align2::LEFT_CENTER,
+            chip.name.as_str(),
+            FontId::proportional(12.5),
+            if is_active {
+                theme.text
+            } else {
+                color_mix(theme.muted, theme.text, hover)
+            },
+        );
+        painter.with_clip_rect(clip).text(
+            Pos2::new(row.left() + 34.0, row.top() + 30.0),
+            Align2::LEFT_CENTER,
+            chip.namespace.as_deref().unwrap_or("local shell"),
+            FontId::proportional(10.5),
+            theme.faint,
+        );
+        if response.hovered() || close.hovered() {
+            if close.hovered() {
+                painter.rect_filled(close_rect, CornerRadius::same(3), theme.tab_close_hot);
+            }
+            icons::paint(
+                &painter,
+                Rect::from_center_size(close_rect.center(), Vec2::splat(9.0)),
+                if close.hovered() {
                     theme.text
                 } else {
-                    color_mix(theme.muted, theme.text, hover)
-                };
-                painter.with_clip_rect(clip).text(
-                    Pos2::new(row.left() + 36.0, row.center().y - 7.0),
-                    Align2::LEFT_CENTER,
-                    chip.name.as_str(),
-                    FontId::proportional(12.5),
-                    text_color,
-                );
-                painter.with_clip_rect(clip).text(
-                    Pos2::new(row.left() + 36.0, row.center().y + 8.0),
-                    Align2::LEFT_CENTER,
-                    chip.namespace.as_deref().unwrap_or("本机 shell"),
-                    FontId::proportional(10.5),
-                    theme.faint,
-                );
-
-                let close_rect = Rect::from_center_size(
-                    Pos2::new(row.right() - 16.0, row.center().y),
-                    Vec2::new(22.0, 22.0),
-                );
-                let close = ui.interact(
-                    close_rect,
-                    egui::Id::new(("sidebar-close", chip.id)),
-                    Sense::click(),
-                );
-                if close.hovered() || is_active {
-                    if close.hovered() {
-                        painter.circle_filled(close_rect.center(), 8.0, theme.tab_close_hot);
-                    }
-                    icons::paint(
-                        &painter,
-                        Rect::from_center_size(close_rect.center(), Vec2::splat(10.0)),
-                        if close.hovered() {
-                            theme.text
-                        } else {
-                            theme.muted
-                        },
-                        Icon::Close,
-                    );
-                }
-                if close.clicked() {
-                    actions.close_tab = Some(index);
-                } else if response.clicked() {
-                    actions.switched = Some(index);
-                }
-                y += 42.0;
-            }
-            if shown == 0 {
-                painter.text(
-                    Pos2::new(rect.center().x, list_top + 22.0),
-                    Align2::CENTER_CENTER,
-                    if q.is_empty() {
-                        "还没有会话"
-                    } else {
-                        "没有匹配的会话"
-                    },
-                    FontId::proportional(12.0),
-                    theme.faint,
-                );
-            }
+                    theme.muted
+                },
+                Icon::Close,
+            );
         }
-        SidebarPage::Connections => {
-            // design: 3-row connection cards with environment badge, context line and
-            // a telemetry line.
-            let mut order: Vec<usize> = (0..connections.len()).collect();
-            if sidebar.sort_desc {
-                order.reverse();
-            }
-            let mut shown = 0usize;
-            for index in order {
-                let connection = &connections[index];
-                let (context, namespace) = config::kubeconfig_context_namespace(connection);
-                let hay = format!(
-                    "{} {} {}",
-                    connection.file.name,
-                    context.clone().unwrap_or_default(),
-                    namespace.clone().unwrap_or_default()
-                )
-                .to_lowercase();
-                if !q.is_empty() && !hay.contains(&q) {
-                    continue;
-                }
-                let card_h = 74.0_f32;
-                if y + card_h > list_bottom {
-                    break;
-                }
-                shown += 1;
-                let card = Rect::from_min_size(
-                    Pos2::new(rect.left() + 8.0, y),
-                    Vec2::new(SIDEBAR_WIDTH - 16.0, card_h),
-                );
-                let response =
-                    ui.interact(card, egui::Id::new(("sidebar-conn", index)), Sense::click());
-                let hover = ui.ctx().animate_bool_with_time(
-                    egui::Id::new(("sidebar-conn-hover", index)),
-                    response.hovered(),
-                    0.1,
-                );
-                let selected = sidebar.selected_connection == Some(index);
-                if selected {
-                    painter.rect_filled(
-                        card,
-                        CornerRadius::same(ISLAND_RADIUS),
-                        theme.surface_active,
-                    );
-                    painter.rect_stroke(
-                        card,
-                        CornerRadius::same(ISLAND_RADIUS),
-                        egui::Stroke::new(1.0_f32, theme.border_strong),
-                        egui::StrokeKind::Inside,
-                    );
-                } else if hover > 0.0 {
-                    painter.rect_filled(
-                        card,
-                        CornerRadius::same(ISLAND_RADIUS),
-                        Theme::alpha(theme.surface_hover, (hover * 255.0) as u8),
-                    );
-                }
-                let color = connection
-                    .file
-                    .color
-                    .as_deref()
-                    .and_then(parse_color)
-                    .unwrap_or(theme.accent);
-
-                // Row 1: chevron + cluster icon + name + badge.
-                let row1_cy = card.top() + 19.0;
-                icons::paint(
-                    &painter,
-                    Rect::from_center_size(
-                        Pos2::new(card.left() + 16.0, row1_cy),
-                        Vec2::splat(11.0),
-                    ),
-                    theme.faint,
-                    if selected {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    },
-                );
-                icons::paint(
-                    &painter,
-                    Rect::from_center_size(
-                        Pos2::new(card.left() + 35.0, row1_cy),
-                        Vec2::splat(14.0),
-                    ),
-                    color.gamma_multiply(if selected { 1.0 } else { 0.85 }),
-                    Icon::Cluster,
-                );
-                let badge_left = match env_kind(connection) {
-                    Some(kind) => {
-                        draw_env_badge(&painter, theme, card.right() - 10.0, row1_cy, kind)
-                    }
-                    None => card.right() - 10.0,
-                };
-                let name_clip = Rect::from_min_max(
-                    Pos2::new(card.left() + 47.0, card.top()),
-                    Pos2::new(badge_left - 6.0, card.top() + 30.0),
-                );
-                painter.with_clip_rect(name_clip).text(
-                    Pos2::new(card.left() + 47.0, row1_cy),
-                    Align2::LEFT_CENTER,
-                    connection.file.name.as_str(),
-                    FontId::proportional(13.0),
-                    theme.text,
-                );
-
-                // Row 2: status dot + ctx / ns line.
-                let row2_cy = card.top() + 44.0;
-                let dot = match env_kind(connection) {
-                    Some(EnvKind::Prod) => theme.green_fg,
-                    Some(EnvKind::Staging) => theme.amber_fg,
-                    Some(EnvKind::Testing) => theme.blue_fg,
-                    None => theme.faint,
-                };
-                painter.circle_filled(Pos2::new(card.left() + 22.0, row2_cy), 3.0, dot);
-                let sub = format!(
-                    "{} · {}",
-                    context.clone().unwrap_or_else(|| "no ctx".into()),
-                    namespace.clone().unwrap_or_else(|| "default".into())
-                );
-                painter.with_clip_rect(card).text(
-                    Pos2::new(card.left() + 30.0, row2_cy),
-                    Align2::LEFT_CENTER,
-                    sub,
-                    FontId::proportional(11.5),
-                    theme.muted,
-                );
-
-                // Row 3: quiet metadata (the telemetry slot; kubectl version is what
-                // kubeterm knows without a live cluster probe).
-                let row3_cy = card.top() + 61.0;
-                let meta = {
-                    let kubectl_path = config::kubectl_for(connection.file.kubectl.as_deref());
-                    match config::kubectl_version(&kubectl_path) {
-                        Some(version) => format!("kubectl {version}"),
-                        None => "kubectl —".to_string(),
-                    }
-                };
-                painter.with_clip_rect(card).text(
-                    Pos2::new(card.left() + 30.0, row3_cy),
-                    Align2::LEFT_CENTER,
-                    meta,
-                    FontId::proportional(11.0),
-                    theme.faint,
-                );
-
-                if response.clicked() {
-                    sidebar.selected_connection = Some(index);
-                    actions.open_connection = Some(index);
-                }
-                y += card_h + 4.0;
-            }
-            if shown == 0 {
-                painter.text(
-                    Pos2::new(rect.center().x, list_top + 22.0),
-                    Align2::CENTER_CENTER,
-                    if connections.is_empty() {
-                        "还没有连接"
-                    } else {
-                        "没有匹配的连接"
-                    },
-                    FontId::proportional(12.0),
-                    theme.faint,
-                );
-            }
+        if close.clicked() {
+            actions.close_tab = Some(index);
+        } else if response.clicked() {
+            actions.switched = Some(index);
         }
+        y += step;
     }
-}
-
-/// One `key value` pair inside the pane status strip.
-fn status_kv(
-    painter: &egui::Painter,
-    x: &mut f32,
-    cy: f32,
-    key: &str,
-    value: &str,
-    theme: &crate::theme::Theme,
-) {
-    use egui::{Align2, FontId, Pos2};
-    painter.circle_filled(Pos2::new(*x + 1.5, cy), 1.3, theme.faint);
-    *x += 9.0;
-    let key_rect = painter.text(
-        Pos2::new(*x, cy),
-        Align2::LEFT_CENTER,
-        key,
-        FontId::proportional(10.0),
-        theme.faint,
-    );
-    *x = key_rect.right() + 4.0;
-    let value_rect = painter.text(
-        Pos2::new(*x, cy),
-        Align2::LEFT_CENTER,
-        value,
-        FontId::proportional(11.5),
-        theme.muted,
-    );
-    *x = value_rect.right() + 6.0;
-}
-
-/// The per-pane bottom strip: colour dot, connection name, then quiet `key value`
-/// pairs for context / namespace / kubectl. In a split, the focused pane gets an
-/// accent tick and a pane counter on the right.
-fn paint_status_bar(ui: &mut egui::Ui, info: &StatusInfo, theme: &crate::theme::Theme) {
-    use egui::{Align2, FontId, Pos2, Rect, Sense, Vec2};
-
-    let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(info.width.max(1.0), STATUS_HEIGHT),
-        Sense::hover(),
-    );
-    let painter = ui.painter().with_clip_rect(rect);
-    let cy = rect.center().y;
-    painter.hline(
-        rect.x_range(),
-        rect.top() + 0.5,
-        egui::Stroke::new(1.0_f32, theme.divider),
-    );
-    let accent = info.color.unwrap_or(theme.accent);
-    let mut x = rect.left() + 12.0;
-    if info.count > 1 && info.focused {
-        painter.rect_filled(
-            Rect::from_min_size(Pos2::new(rect.left() + 4.0, cy - 7.0), Vec2::new(2.5, 14.0)),
-            egui::CornerRadius::same(2),
-            theme.accent,
-        );
-        x += 4.0;
-    }
-    painter.circle_filled(Pos2::new(x + 3.0, cy), 3.0, accent);
-    x += 13.0;
-    let name_color = if info.count == 1 || info.focused {
-        theme.text
-    } else {
-        theme.muted
-    };
-    let name_rect = painter.text(
-        Pos2::new(x, cy),
-        Align2::LEFT_CENTER,
-        info.name.as_str(),
-        FontId::proportional(12.0),
-        name_color,
-    );
-    x = name_rect.right() + 10.0;
-    let right_limit = rect.right() - if info.count > 1 { 46.0 } else { 12.0 };
-    if x < right_limit {
-        if let Some(context) = &info.context {
-            if x < right_limit {
-                status_kv(&painter, &mut x, cy, "ctx", context, theme);
-            }
-        }
-        if let Some(namespace) = &info.namespace {
-            if x < right_limit {
-                status_kv(&painter, &mut x, cy, "ns", namespace, theme);
-            }
-        }
-        if let Some(kubectl) = &info.kubectl {
-            if x < right_limit {
-                status_kv(&painter, &mut x, cy, "kubectl", kubectl, theme);
-            }
-        }
-        if info.context.is_none() && info.namespace.is_none() && info.kubectl.is_none() {
-            status_kv(&painter, &mut x, cy, "shell", "本机 BusyBox", theme);
-        }
-    }
-    if info.count > 1 {
+    if chips.is_empty() && sessions_limit > rect.top() + 52.0 {
         painter.text(
-            Pos2::new(rect.right() - 12.0, cy),
-            Align2::RIGHT_CENTER,
-            format!("{} / {}", info.index + 1, info.count),
+            Pos2::new(rect.center().x, rect.top() + 58.0),
+            Align2::CENTER_CENTER,
+            "No sessions",
+            FontId::proportional(11.5),
+            theme.faint,
+        );
+    }
+    if shown_sessions < chips.len() && !chips.is_empty() {
+        let more = Rect::from_min_size(
+            Pos2::new(rect.left() + 12.0, sessions_bottom - 21.0),
+            Vec2::new(SIDEBAR_WIDTH - 24.0, 18.0),
+        );
+        let response = ui.interact(more, egui::Id::new("sidebar-more-sessions"), Sense::click());
+        painter.text(
+            more.center(),
+            Align2::CENTER_CENTER,
+            format!("+{} more", chips.len() - shown_sessions),
             FontId::proportional(10.5),
-            if info.focused {
-                theme.muted
+            if response.hovered() {
+                theme.accent
             } else {
                 theme.faint
             },
         );
+        if response.on_hover_text("在命令面板中搜索全部会话").clicked() {
+            actions.open_palette = true;
+        }
     }
+    painter.hline(
+        rect.x_range(),
+        sessions_bottom - 0.5,
+        Stroke::new(1.0_f32, theme.divider),
+    );
+
+    // ---- saved connections -----------------------------------------------------
+    let conn_top = sessions_bottom;
+    let conn_cy = conn_top + 18.0;
+    sidebar_heading(
+        &painter,
+        theme,
+        rect.left() + 12.0,
+        conn_cy,
+        "Connections",
+        connections.len(),
+    );
+    let new_font = FontId::proportional(11.5);
+    let new_label = "+ New";
+    let new_galley = painter.layout_no_wrap(new_label.to_string(), new_font.clone(), theme.muted);
+    let new_w = new_galley.size().x + 12.0;
+    let new_rect = Rect::from_center_size(
+        Pos2::new(rect.right() - 10.0 - new_w / 2.0, conn_cy),
+        Vec2::new(new_w, 24.0),
+    );
+    let new_response = ui.interact(new_rect, egui::Id::new("sidebar-new"), Sense::click());
+    let new_hot =
+        ui.ctx()
+            .animate_bool_with_time(new_response.id.with("hover"), new_response.hovered(), 0.1);
+    if new_hot > 0.0 {
+        painter.rect_filled(
+            new_rect,
+            CornerRadius::same(CONTROL_RADIUS),
+            Theme::alpha(theme.surface_hover, (new_hot * 255.0) as u8),
+        );
+    }
+    painter.galley(
+        Pos2::new(
+            new_rect.center().x - new_galley.size().x / 2.0,
+            new_rect.center().y - new_galley.size().y / 2.0,
+        ),
+        new_galley,
+        color_mix(theme.muted, theme.text, new_hot),
+    );
+    if new_response.on_hover_text("导入 kubeconfig").clicked() {
+        actions.open_import = true;
+    }
+
+    let mut cy = conn_top + 36.0;
+    let conn_limit = body_bottom - 4.0;
+    let mut shown = 0usize;
+    for (index, connection) in connections.iter().enumerate() {
+        if cy + SIDEBAR_CARD_HEIGHT > conn_limit {
+            break;
+        }
+        shown += 1;
+        let card = Rect::from_min_size(
+            Pos2::new(rect.left() + 10.0, cy),
+            Vec2::new(SIDEBAR_WIDTH - 21.0, SIDEBAR_CARD_HEIGHT),
+        );
+        let response = ui.interact(card, egui::Id::new(("sidebar-conn", index)), Sense::click());
+        let hover = ui.ctx().animate_bool_with_time(
+            egui::Id::new(("sidebar-conn-hover", index)),
+            response.hovered(),
+            0.1,
+        );
+        let selected = sidebar.selected_connection == Some(index);
+        let radius = CornerRadius::same(CONTROL_RADIUS);
+        painter.rect_filled(
+            card,
+            radius,
+            if selected {
+                theme.surface_active
+            } else if hover > 0.0 {
+                theme.surface
+            } else {
+                color_mix(theme.window_bg, theme.surface, 0.7)
+            },
+        );
+        painter.rect_stroke(
+            card,
+            radius,
+            Stroke::new(
+                1.0_f32,
+                if selected {
+                    theme.accent
+                } else if hover > 0.0 {
+                    theme.border_strong
+                } else {
+                    theme.border
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        icons::paint(
+            &painter,
+            Rect::from_center_size(
+                Pos2::new(card.left() + 19.0, card.center().y),
+                Vec2::splat(14.0),
+            ),
+            if selected {
+                theme.accent
+            } else {
+                color_mix(theme.muted, theme.text, hover * 0.5)
+            },
+            Icon::Cluster,
+        );
+
+        let env = env_kind(connection).map(|kind| match kind {
+            EnvKind::Prod => "PROD",
+            EnvKind::Staging => "STAGING",
+            EnvKind::Testing => "TESTING",
+        });
+        let env_w = env
+            .map(|label| {
+                painter
+                    .layout_no_wrap(label.to_string(), FontId::proportional(8.5), theme.faint)
+                    .size()
+                    .x
+                    + 8.0
+            })
+            .unwrap_or(0.0);
+        let name_clip = Rect::from_min_max(
+            Pos2::new(card.left() + 34.0, card.top()),
+            Pos2::new(card.right() - env_w - 8.0, card.top() + 24.0),
+        );
+        painter.with_clip_rect(name_clip).text(
+            Pos2::new(card.left() + 34.0, card.top() + 14.0),
+            Align2::LEFT_CENTER,
+            connection.file.name.as_str(),
+            FontId::proportional(12.5),
+            theme.text,
+        );
+        if let Some(label) = env {
+            painter.text(
+                Pos2::new(card.right() - 9.0, card.top() + 14.0),
+                Align2::RIGHT_CENTER,
+                label,
+                FontId::proportional(8.5),
+                if selected { theme.accent } else { theme.faint },
+            );
+        }
+
+        let (context, namespace, server) = config::kubeconfig_details(connection);
+        let subtitle = match server {
+            Some(url) => format!("Cluster: {url}"),
+            None => {
+                let ctx = context.unwrap_or_else(|| "no context".into());
+                let ns = namespace.unwrap_or_else(|| "default".into());
+                format!("{ctx} · {ns}")
+            }
+        };
+        let sub_clip = Rect::from_min_max(
+            Pos2::new(card.left() + 34.0, card.top() + 18.0),
+            Pos2::new(card.right() - 7.0, card.bottom()),
+        );
+        painter.with_clip_rect(sub_clip).text(
+            Pos2::new(card.left() + 34.0, card.top() + 30.0),
+            Align2::LEFT_CENTER,
+            subtitle,
+            FontId::proportional(10.0),
+            theme.faint,
+        );
+        if response.clicked() {
+            sidebar.selected_connection = Some(index);
+            actions.open_connection = Some(index);
+        }
+        cy += SIDEBAR_CARD_HEIGHT + 4.0;
+    }
+    if connections.is_empty() {
+        painter.text(
+            Pos2::new(rect.center().x, conn_top + 62.0),
+            Align2::CENTER_CENTER,
+            "No connections",
+            FontId::proportional(11.5),
+            theme.faint,
+        );
+    } else if shown < connections.len() {
+        // With a short window the overflow stays discoverable through the palette.
+        let label = format!("+{} more", connections.len() - shown);
+        let more = Rect::from_min_size(
+            Pos2::new(rect.left() + 12.0, body_bottom - 22.0),
+            Vec2::new(SIDEBAR_WIDTH - 24.0, 20.0),
+        );
+        let response = ui.interact(more, egui::Id::new("sidebar-more"), Sense::click());
+        painter.text(
+            more.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(10.5),
+            if response.hovered() {
+                theme.accent
+            } else {
+                theme.faint
+            },
+        );
+        if response.on_hover_text("在命令面板中搜索全部连接").clicked() {
+            actions.open_palette = true;
+        }
+    }
+
+    // ---- SETTINGS footer -------------------------------------------------------
+    painter.rect_filled(footer, 0.0, theme.window_bg);
+    painter.hline(
+        footer.x_range(),
+        footer.top() + 0.5,
+        Stroke::new(1.0_f32, theme.divider),
+    );
+    let help_rect = Rect::from_center_size(
+        Pos2::new(footer.right() - 19.0, footer.center().y),
+        Vec2::new(28.0, 24.0),
+    );
+    let settings_rect = Rect::from_min_max(
+        footer.min,
+        Pos2::new(help_rect.left() - 4.0, footer.bottom()),
+    );
+    let settings_response = ui.interact(
+        settings_rect,
+        egui::Id::new("sidebar-settings"),
+        Sense::click(),
+    );
+    let settings_hot = ui.ctx().animate_bool_with_time(
+        settings_response.id.with("hover"),
+        settings_response.hovered(),
+        0.1,
+    );
+    if settings_hot > 0.0 {
+        painter.rect_filled(
+            settings_rect.shrink2(Vec2::new(4.0, 3.0)),
+            CornerRadius::same(CONTROL_RADIUS),
+            Theme::alpha(theme.surface_hover, (settings_hot * 255.0) as u8),
+        );
+    }
+    let settings_fg = color_mix(theme.muted, theme.text, settings_hot);
+    icons::paint(
+        &painter,
+        Rect::from_center_size(
+            Pos2::new(footer.left() + 19.0, footer.center().y),
+            Vec2::splat(13.0),
+        ),
+        settings_fg,
+        Icon::Settings,
+    );
+    painter.text(
+        Pos2::new(footer.left() + 32.0, footer.center().y),
+        Align2::LEFT_CENTER,
+        "SETTINGS",
+        FontId::proportional(9.5),
+        settings_fg,
+    );
+    if settings_response.on_hover_text("设置").clicked() {
+        actions.open_settings = true;
+    }
+    if sidebar_icon_button(
+        ui,
+        &painter,
+        theme,
+        help_rect,
+        Icon::Keyboard,
+        "快捷键与手势",
+    ) {
+        actions.open_help = true;
+    }
+
+    // The single vertical rule separating sidebar from workspace.
+    painter.vline(
+        rect.right() - 0.5,
+        rect.y_range(),
+        Stroke::new(1.0_f32, theme.border_strong),
+    );
 }
 
-/// One left-aligned text run in the status island; returns the right edge.
-fn status_text(
+/// One icon + label group in the bottom strip; returns the right edge.
+fn status_group(
     painter: &egui::Painter,
-    x: f32,
+    theme: &Theme,
+    mut x: f32,
     cy: f32,
+    icon: Icon,
     text: &str,
-    color: egui::Color32,
-    size: f32,
 ) -> f32 {
-    use egui::{Align2, FontId, Pos2};
+    use egui::{Rect, Vec2};
+    icons::paint(
+        painter,
+        Rect::from_center_size(egui::pos2(x + 6.0, cy), Vec2::splat(12.0)),
+        theme.accent,
+        icon,
+    );
+    x += 16.0;
     painter
         .text(
-            Pos2::new(x, cy),
-            Align2::LEFT_CENTER,
+            egui::pos2(x, cy),
+            egui::Align2::LEFT_CENTER,
             text,
-            FontId::proportional(size),
-            color,
+            egui::FontId::proportional(11.0),
+            theme.muted,
         )
         .right()
 }
 
-/// The 28px bottom status island under the workspace: a green connected dot with
-/// `Connected: <ctx>`, `Shell: busybox sh`, `K8s: <version>` on the left, and
-/// `UTF-8  Ln X, Col Y` on the right (Floating-Island design spec §4.4).
+/// The quiet bottom strip of the workspace. It echoes the reference's
+/// `K8S <version>  ·  context  ·  cluster URL` on the left and the cursor/encoding
+/// pair on the right, all on white with a single hairline above.
 fn paint_workspace_status(
     ui: &mut egui::Ui,
     info: &WorkspaceStatusInfo,
-    theme: &crate::theme::Theme,
+    theme: &Theme,
     width: f32,
 ) {
-    use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Vec2};
+    use egui::{Align2, FontId, Pos2, Sense, Stroke, Vec2};
 
     let (rect, _) =
         ui.allocate_exact_size(Vec2::new(width.max(1.0), STATUS_HEIGHT), Sense::hover());
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(rect, CornerRadius::same(ISLAND_RADIUS), theme.surface);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(ISLAND_RADIUS),
-        egui::Stroke::new(1.0_f32, theme.border),
-        egui::StrokeKind::Inside,
+    painter.rect_filled(rect, 0.0, theme.status_bg);
+    painter.hline(
+        rect.x_range(),
+        rect.top() + 0.5,
+        Stroke::new(1.0_f32, theme.divider),
     );
     let cy = rect.center().y;
 
-    // Right side first, so the left run knows how much room it has.
-    let ln = format!("Ln {}, Col {}", info.line, info.col);
-    let ln_rect = painter.text(
-        Pos2::new(rect.right() - 12.0, cy),
-        Align2::RIGHT_CENTER,
-        ln,
-        FontId::proportional(11.5),
-        theme.faint,
-    );
-    let mut right_x = ln_rect.left() - 14.0;
+    // Right side first, so the left groups know how much room they have.
+    let mut right_x = rect.right() - 12.0;
     let utf8 = painter.text(
         Pos2::new(right_x, cy),
         Align2::RIGHT_CENTER,
         "UTF-8",
-        FontId::proportional(11.5),
+        FontId::proportional(10.5),
         theme.faint,
     );
-    right_x = utf8.left();
+    right_x = utf8.left() - 14.0;
+    let ln = format!("Ln {}, Col {}", info.line, info.col);
+    let ln_rect = painter.text(
+        Pos2::new(right_x, cy),
+        Align2::RIGHT_CENTER,
+        ln,
+        FontId::proportional(10.5),
+        theme.faint,
+    );
+    right_x = ln_rect.left() - 14.0;
     if info.pane_count > 1 {
         let pane = painter.text(
-            Pos2::new(right_x - 14.0, cy),
+            Pos2::new(right_x, cy),
             Align2::RIGHT_CENTER,
             format!("pane {}/{}", info.pane_index + 1, info.pane_count),
-            FontId::proportional(11.5),
+            FontId::proportional(10.5),
             theme.faint,
         );
-        right_x = pane.left();
+        right_x = pane.left() - 14.0;
     }
-    let limit = right_x - 10.0;
+    let limit = right_x - 8.0;
 
-    // Left: green connected dot, then the three status fields.
-    // Design spec: connected dot #22C55E.
-    let dot = egui::Color32::from_rgb(0x22, 0xC5, 0x5E);
-    painter.circle_filled(Pos2::new(rect.left() + 15.0, cy), 3.0, dot);
-    let mut x = rect.left() + 24.0;
-    let connected = info.context.clone().unwrap_or_else(|| info.name.clone());
-    x = status_text(
-        &painter,
-        x,
-        cy,
-        &format!("Connected: {connected}"),
-        theme.muted,
-        11.5,
-    ) + 14.0;
+    // Left: the three compact identity fields from the wireframe.
+    let mut x = rect.left() + 12.0;
     if x < limit {
-        x = status_text(&painter, x, cy, "Shell: busybox sh", theme.muted, 11.5) + 14.0;
+        let k8s = info
+            .kubectl
+            .as_deref()
+            .map(|version| format!("K8S {version}"))
+            .unwrap_or_else(|| "K8S —".to_string());
+        x = status_group(&painter, theme, x, cy, Icon::Cluster, &k8s) + 14.0;
     }
     if x < limit {
-        let k8s = info.kubectl.clone().unwrap_or_else(|| "—".to_string());
-        x = status_text(&painter, x, cy, &format!("K8s: {k8s}"), theme.muted, 11.5) + 14.0;
+        let context = info.context.as_deref().unwrap_or(
+            if info.context.is_none() && info.namespace.is_none() {
+                "shell"
+            } else {
+                "no context"
+            },
+        );
+        x = status_group(&painter, theme, x, cy, Icon::Shield, context) + 14.0;
     }
     if x < limit {
-        if let Some(ns) = info.namespace.as_deref() {
-            let _ = status_text(&painter, x, cy, &format!("ns: {ns}"), theme.faint, 11.5);
-        }
+        let location = info
+            .server
+            .clone()
+            .or_else(|| info.namespace.clone())
+            .unwrap_or_else(|| "local".to_string());
+        let _ = status_group(&painter, theme, x, cy, Icon::Network, &location);
     }
 }
 
@@ -6400,21 +5935,32 @@ mod preview {
         ctx
     }
 
-    fn scene_text() -> &'static str {
-        "\x1b[38;2;122;162;247m~\x1b[0m # kubectl get pods -n kube-system\r\n\
+    fn scene_text(theme: &Theme) -> String {
+        let sgr = |index: usize| {
+            let c = theme.term.ansi[index];
+            format!("\x1b[38;2;{};{};{}m", c[0], c[1], c[2])
+        };
+        let blue = sgr(4);
+        let cyan = sgr(6);
+        let green = sgr(2);
+        let amber = sgr(3);
+        let reset = "\x1b[0m";
+        format!(
+            "{blue}~{reset} # kubectl get pods -n kube-system\r\n\
 NAME                               READY   STATUS    RESTARTS   AGE\r\n\
-\x1b[38;2;125;207;255mcoredns-6f6b679f8f-4t8lq\x1b[0m           1/1     \x1b[38;2;158;206;106mRunning\x1b[0m   0          18d\r\n\
-\x1b[38;2;125;207;255metcd-demo-control-plane\x1b[0m            1/1     \x1b[38;2;158;206;106mRunning\x1b[0m   0          18d\r\n\
-\x1b[38;2;125;207;255mkube-apiserver-demo-control-plane\x1b[0m  1/1     \x1b[38;2;158;206;106mRunning\x1b[0m   0          18d\r\n\
-\x1b[38;2;125;207;255mkube-controller-manager-demo\x1b[0m       1/1     \x1b[38;2;158;206;106mRunning\x1b[0m   0          18d\r\n\
-kube-scheduler-demo                1/1     \x1b[38;2;224;175;104mRunning\x1b[0m   0          18d\r\n\
+{cyan}coredns-6f6b679f8f-4t8lq{reset}           1/1     {green}Running{reset}   0          18d\r\n\
+{cyan}etcd-demo-control-plane{reset}            1/1     {green}Running{reset}   0          18d\r\n\
+{cyan}kube-apiserver-demo-control-plane{reset}  1/1     {green}Running{reset}   0          18d\r\n\
+{cyan}kube-controller-manager-demo{reset}       1/1     {green}Running{reset}   0          18d\r\n\
+kube-scheduler-demo                1/1     {amber}Running{reset}   0          18d\r\n\
 \r\n\
-\x1b[38;2;122;162;247m~\x1b[0m # kubectl get nodes\r\n\
+{blue}~{reset} # kubectl get nodes\r\n\
 NAME                 STATUS   ROLES           AGE   VERSION\r\n\
-demo-control-plane   \x1b[38;2;158;206;106mReady\x1b[0m    control-plane   18d   v1.31.6\r\n\
-demo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d   v1.31.6\r\n\
+demo-control-plane   {green}Ready{reset}    control-plane   18d   v1.31.6\r\n\
+demo-worker-01       {green}Ready{reset}    <none>          18d   v1.31.6\r\n\
 \r\n\
-\x1b[38;2;122;162;247m~\x1b[0m # "
+{blue}~{reset} # "
+        )
     }
 
     fn mock_terminal(theme: &Theme, width: usize, height: usize) -> Canvas {
@@ -6422,7 +5968,7 @@ demo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d  
             Canvas::new_with_font(width, height, font(), None, FONT_SIZE, theme.term.clone());
         let (tx, _rx) = channel();
         let mut term = crate::term::Terminal::new(canvas.cols, canvas.rows, tx);
-        term.feed(scene_text().as_bytes());
+        term.feed(scene_text(theme).as_bytes());
         let mut screen = Vec::new();
         term.snapshot(&mut screen);
         canvas.draw_screen(&screen, None);
@@ -6433,71 +5979,147 @@ demo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d  
         vec![
             TabChip {
                 id: 1,
-                name: "demo".into(),
+                name: "Demo-PROD".into(),
                 namespace: Some("kube-system".into()),
                 color: Some(egui::Color32::from_rgb(255, 158, 100)),
                 kind: TabKind::Cluster,
             },
             TabChip {
                 id: 2,
-                name: "local".into(),
+                name: "Demo-UAT".into(),
+                namespace: Some("kube-system".into()),
+                color: Some(egui::Color32::from_rgb(125, 207, 255)),
+                kind: TabKind::Cluster,
+            },
+            TabChip {
+                id: 3,
+                name: "Local".into(),
                 namespace: None,
                 color: None,
                 kind: TabKind::Local,
             },
-            TabChip {
-                id: 3,
-                name: "logs:web-a".into(),
-                namespace: Some("default".into()),
-                color: Some(egui::Color32::from_rgb(125, 207, 255)),
-                kind: TabKind::Logs,
-            },
         ]
     }
 
-    fn status(index: usize, focused: bool, count: usize) -> StatusInfo {
-        StatusInfo {
-            pane_id: 100 + index as u64,
-            pos: egui::pos2(0.0, 0.0),
-            width: 1280.0,
-            name: "demo".into(),
-            context: Some("demo-ctx".into()),
-            namespace: Some("kube-system".into()),
-            kubectl: Some("1.31.6".into()),
-            color: Some(egui::Color32::from_rgb(255, 158, 100)),
-            focused,
-            index,
-            count,
-        }
-    }
-
-    fn mock_connection(name: &str, ns: &str, color: Option<&str>) -> config::Connection {
+    fn mock_connection(
+        slug: &str,
+        name: &str,
+        ns: &str,
+        color: Option<&str>,
+        env: Option<&str>,
+        server: &str,
+    ) -> config::Connection {
+        let dir = std::path::PathBuf::from("target/ui-preview/kubeconfigs").join(slug);
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(
+            dir.join("kubeconfig.yaml"),
+            format!(
+                "apiVersion: v1\nkind: Config\ncurrent-context: demo-ctx\ncontexts:\n- name: demo-ctx\n  context:\n    cluster: demo\n    namespace: {ns}\nclusters:\n- name: demo\n  cluster:\n    server: {server}\nusers: []\n"
+            ),
+        );
         config::Connection {
-            slug: name.to_lowercase(),
+            slug: slug.into(),
             file: config::ConnectionFile {
                 name: name.into(),
                 color: color.map(|c| c.to_string()),
                 context: Some("demo-ctx".into()),
                 namespace: Some(ns.into()),
                 kubectl: Some("1.31.6".into()),
-                env: None,
+                env: env.map(str::to_string),
             },
-            dir: std::path::PathBuf::from("/tmp/kubeterm-preview"),
+            dir,
         }
     }
 
     fn mock_connections() -> Vec<config::Connection> {
         vec![
-            mock_connection("生产 A", "kube-system", Some("#ff9e64")),
-            mock_connection("预发", "staging", Some("#7dcfff")),
-            mock_connection("测试集群", "default", None),
+            mock_connection(
+                "demo-prod",
+                "Demo-PROD",
+                "kube-system",
+                Some("#ff9e64"),
+                Some("prod"),
+                "https://10.0.239.131:5443",
+            ),
+            mock_connection(
+                "demo-uat",
+                "Demo-UAT",
+                "kube-system",
+                Some("#7dcfff"),
+                Some("staging"),
+                "https://10.2.239.131:5443",
+            ),
+            mock_connection(
+                "prod-a",
+                "生产 A",
+                "kube-system",
+                Some("#ff9e64"),
+                Some("prod"),
+                "https://10.0.239.131:5443",
+            ),
+            mock_connection(
+                "staging",
+                "预发环境",
+                "staging",
+                Some("#b5a1ff"),
+                Some("staging"),
+                "https://10.2.239.132:5443",
+            ),
+            mock_connection(
+                "testing",
+                "测试集群",
+                "default",
+                None,
+                Some("testing"),
+                "https://10.2.239.133:5443",
+            ),
+            mock_connection(
+                "demo-dev",
+                "Demo-DEV",
+                "default",
+                Some("#7dcfff"),
+                None,
+                "https://10.1.239.131:5443",
+            ),
+            mock_connection(
+                "data",
+                "数据平台",
+                "data",
+                Some("#9ece6a"),
+                Some("prod"),
+                "https://10.0.239.140:5443",
+            ),
+            mock_connection(
+                "sandbox",
+                "Sandbox",
+                "default",
+                None,
+                None,
+                "https://10.3.239.131:5443",
+            ),
+            mock_connection(
+                "demo-staging",
+                "Demo-STAGING",
+                "staging",
+                Some("#b5a1ff"),
+                Some("staging"),
+                "https://10.2.239.134:5443",
+            ),
+            mock_connection(
+                "readonly",
+                "只读集群",
+                "default",
+                None,
+                Some("prod"),
+                "https://10.0.239.150:5443",
+            ),
         ]
     }
 
     fn settings_dialog(tab: SettingsTab) -> SettingsDialog {
         SettingsDialog {
             tab,
-            theme: "tokyo-night".into(),
+            theme: "github-light".into(),
             version: String::new(),
             font: String::new(),
             mirror: String::new(),
@@ -6548,29 +6170,34 @@ demo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d  
         }
     }
 
+    /// The workspace contents rectangle the preview terminal canvas occupies; it
+    /// mirrors `WindowState::content_rect` with no DPI scale.
+    fn preview_content_rect(w: usize, h: usize) -> Rect {
+        let x = (SIDEBAR_WIDTH + 12.0) as i32;
+        let y = (CHROME_HEIGHT + TAB_ROW_HEIGHT + 10.0) as i32;
+        let bottom = h as i32 - STATUS_HEIGHT as i32 - 10;
+        Rect {
+            x,
+            y,
+            width: w as i32 - x - 12,
+            height: bottom - y,
+        }
+    }
+
     fn preview_chrome(
         ctx: &egui::Context,
         theme: &Theme,
         active: usize,
         sidebar: &mut SidebarState,
     ) {
-        let total = WINDOW_PAD + RAIL_WIDTH + GUTTER + SIDEBAR_WIDTH + GUTTER;
         egui::Area::new(egui::Id::new("chrome"))
             .fixed_pos(egui::pos2(0.0, 0.0))
             .show(ctx, |ui| {
-                paint_chrome(ui, &chips(), active, theme, false, true, total);
-            });
-        egui::Area::new(egui::Id::new("rail"))
-            .fixed_pos(egui::pos2(WINDOW_PAD, CHROME_HEIGHT + GUTTER))
-            .show(ctx, |ui| {
-                paint_rail(ui, theme, sidebar, true);
+                paint_chrome(ui, &chips(), active, theme, false, true, SIDEBAR_WIDTH);
             });
         let conns = mock_connections();
         egui::Area::new(egui::Id::new("sidebar"))
-            .fixed_pos(egui::pos2(
-                WINDOW_PAD + RAIL_WIDTH + GUTTER,
-                CHROME_HEIGHT + GUTTER,
-            ))
+            .fixed_pos(egui::pos2(WINDOW_PAD, CHROME_HEIGHT))
             .show(ctx, |ui| {
                 let mut actions = SidebarActions::default();
                 paint_sidebar(ui, theme, sidebar, &chips(), active, &conns, &mut actions);
@@ -6578,18 +6205,33 @@ demo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d  
     }
 
     /// The preview's workspace status info (one focused pane).
-    fn preview_status() -> WorkspaceStatusInfo {
+    fn preview_status(pane_index: usize, pane_count: usize) -> WorkspaceStatusInfo {
         WorkspaceStatusInfo {
-            name: "demo".into(),
             context: Some("demo-ctx".into()),
             namespace: Some("kube-system".into()),
             kubectl: Some("1.31.6".into()),
-            color: None,
+            server: Some("https://10.0.239.131:5443".into()),
             line: 24,
             col: 7,
-            pane_index: 0,
-            pane_count: 1,
+            pane_index,
+            pane_count,
         }
+    }
+
+    fn preview_status_strip(
+        ctx: &egui::Context,
+        theme: &Theme,
+        w: usize,
+        h: usize,
+        info: &WorkspaceStatusInfo,
+    ) {
+        let status_w = (w as f32 - SIDEBAR_WIDTH).max(1.0);
+        egui::Area::new(egui::Id::new("workspace-status"))
+            .fixed_pos(egui::pos2(SIDEBAR_WIDTH, h as f32 - STATUS_HEIGHT))
+            .interactable(false)
+            .show(ctx, |ui| {
+                paint_workspace_status(ui, info, theme, status_w);
+            });
     }
 
     fn render_frame(
@@ -6600,31 +6242,13 @@ demo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d  
         mut extra: impl FnMut(&egui::Context, &mut SidebarState),
     ) -> Vec<[u8; 4]> {
         let mut bytes = vec![bgra(theme.window_bg); w * h];
-        let left = (WINDOW_PAD + RAIL_WIDTH + GUTTER + SIDEBAR_WIDTH + GUTTER + 16.0) as i32;
-        let top = (CHROME_HEIGHT + GUTTER + TAB_ROW_HEIGHT + 14.0) as i32;
-        let right = w as i32 - (WINDOW_PAD + 16.0) as i32;
-        let bottom = h as i32 - (WINDOW_PAD + STATUS_HEIGHT + GUTTER + 14.0) as i32;
-        blit_pane(
-            &mut bytes,
-            w,
-            h,
-            Rect {
-                x: left,
-                y: top,
-                width: right - left,
-                height: bottom - top,
-            },
-            canvas,
-        );
+        blit_pane(&mut bytes, w, h, preview_content_rect(w, h), canvas);
         let ctx = context(theme);
         let mut out = None;
         let mut textures = egui::TexturesDelta::default();
         let mut sidebar_state = SidebarState {
             open: true,
-            page: SidebarPage::Connections,
-            query: String::new(),
             selected_connection: Some(0),
-            sort_desc: false,
         };
         for pass in 0..3 {
             let raw = egui::RawInput {
@@ -6636,18 +6260,8 @@ demo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d  
                 ..Default::default()
             };
             let mut full = ctx.run_ui(raw, |ui| {
-                preview_chrome(ui.ctx(), theme, 1, &mut sidebar_state);
-                let info = preview_status();
-                let status_w = (w as f32 - WINDOW_PAD - left as f32).max(1.0);
-                egui::Area::new(egui::Id::new("workspace-status"))
-                    .fixed_pos(egui::pos2(
-                        left as f32,
-                        h as f32 - WINDOW_PAD - STATUS_HEIGHT,
-                    ))
-                    .interactable(false)
-                    .show(ui.ctx(), |ui| {
-                        paint_workspace_status(ui, &info, theme, status_w);
-                    });
+                preview_chrome(ui.ctx(), theme, 0, &mut sidebar_state);
+                preview_status_strip(ui.ctx(), theme, w, h, &preview_status(0, 1));
                 extra(ui.ctx(), &mut sidebar_state);
             });
             textures.append(std::mem::take(&mut full.textures_delta));
@@ -6663,100 +6277,52 @@ demo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d  
 
     fn render_split(theme: &Theme, w: usize, h: usize) -> Vec<[u8; 4]> {
         let mut bytes = vec![bgra(theme.window_bg); w * h];
-        let sidebar_total = (RAIL_WIDTH + SIDEBAR_WIDTH) as i32;
-        let bar = BAR_HEIGHT as i32;
-        let status_h = STATUS_HEIGHT as i32;
+        let content = preview_content_rect(w, h);
         let gap = 5i32;
-        let term_h = h as i32 - bar - status_h;
-        let content_w = w as i32 - sidebar_total;
-        let half = (content_w - gap) / 2;
-        let left = mock_terminal(theme, half as usize, term_h as usize);
-        let right = mock_terminal(theme, (content_w - gap - half) as usize, term_h as usize);
-        blit_pane(
-            &mut bytes,
-            w,
-            h,
-            Rect {
-                x: sidebar_total,
-                y: bar,
-                width: half,
-                height: term_h,
-            },
-            &left,
+        let half = (content.width - gap) / 2;
+        let left = mock_terminal(theme, half as usize, content.height as usize);
+        let right = mock_terminal(
+            theme,
+            (content.width - gap - half) as usize,
+            content.height as usize,
         );
-        blit_pane(
-            &mut bytes,
-            w,
-            h,
-            Rect {
-                x: sidebar_total + half + gap,
-                y: bar,
-                width: content_w - gap - half,
-                height: term_h,
-            },
-            &right,
-        );
-        fill_rect(
-            &mut bytes,
-            w,
-            h,
-            Rect {
-                x: sidebar_total + half,
-                y: bar,
-                width: gap,
-                height: h as i32 - bar,
-            },
-            bgra(theme.window_bg),
-        );
-        fill_rounded_bytes(
-            &mut bytes,
-            w,
-            h,
-            divider_grip(
-                Rect {
-                    x: sidebar_total + half,
-                    y: bar,
-                    width: gap,
-                    height: h as i32 - bar,
-                },
-                Orientation::Horizontal,
-                1.0,
-            ),
-            theme.border_strong,
-        );
-        let outer_left = Rect {
-            x: sidebar_total,
-            y: bar,
+        let left_rect = Rect {
+            x: content.x,
+            y: content.y,
             width: half,
-            height: h as i32 - bar,
+            height: content.height,
         };
-        stroke_round_rect_inside(&mut bytes, w, h, outer_left, 9.0, 2.0, bgra(theme.accent));
-        for x in [
-            sidebar_total as usize,
-            (sidebar_total + half + gap) as usize,
-        ] {
-            fill_rect(
-                &mut bytes,
-                w,
-                h,
-                Rect {
-                    x: x as i32,
-                    y: h as i32 - status_h,
-                    width: half,
-                    height: status_h,
-                },
-                bgra(theme.status_bg),
-            );
-        }
+        let right_rect = Rect {
+            x: content.x + half + gap,
+            y: content.y,
+            width: content.width - gap - half,
+            height: content.height,
+        };
+        blit_pane(&mut bytes, w, h, left_rect, &left);
+        blit_pane(&mut bytes, w, h, right_rect, &right);
+        let divider = Rect {
+            x: content.x + half,
+            y: content.y,
+            width: gap,
+            height: content.height,
+        };
+        fill_rect(&mut bytes, w, h, divider, bgra(theme.window_bg));
+        fill_round_rect(
+            &mut bytes,
+            w,
+            h,
+            divider_grip(divider, Orientation::Horizontal, 1.0),
+            1.5,
+            bgra(theme.border_strong),
+        );
+        stroke_round_rect_inside(&mut bytes, w, h, left_rect, 0.0, 2.0, bgra(theme.accent));
+
         let ctx = context(theme);
         let mut out = None;
         let mut textures = egui::TexturesDelta::default();
         let mut sidebar_state = SidebarState {
             open: true,
-            page: SidebarPage::Sessions,
-            query: String::new(),
-            selected_connection: None,
-            sort_desc: false,
+            selected_connection: Some(0),
         };
         for pass in 0..3 {
             let raw = egui::RawInput {
@@ -6769,24 +6335,7 @@ demo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d  
             };
             let mut full = ctx.run_ui(raw, |ui| {
                 preview_chrome(ui.ctx(), theme, 0, &mut sidebar_state);
-                for index in 0..2 {
-                    let mut info = status(index, index == 0, 2);
-                    info.width = half as f32;
-                    info.pos = egui::pos2(
-                        if index == 0 {
-                            sidebar_total as f32
-                        } else {
-                            (sidebar_total + half + gap) as f32
-                        },
-                        (h as i32 - status_h) as f32,
-                    );
-                    egui::Area::new(egui::Id::new(("pane-status", info.pane_id)))
-                        .fixed_pos(info.pos)
-                        .interactable(false)
-                        .show(ui.ctx(), |ui| {
-                            paint_status_bar(ui, &info, theme);
-                        });
-                }
+                preview_status_strip(ui.ctx(), theme, w, h, &preview_status(0, 2));
             });
             textures.append(std::mem::take(&mut full.textures_delta));
             out = Some(full);
@@ -6797,16 +6346,6 @@ demo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d  
         let mut buffer_ref = BufferMutRef::new(&mut bytes, w, h);
         render.render(&mut buffer_ref, &jobs, &textures, out.pixels_per_point);
         bytes
-    }
-
-    fn fill_rounded_bytes(
-        dst: &mut [[u8; 4]],
-        w: usize,
-        h: usize,
-        rect: Rect,
-        color: egui::Color32,
-    ) {
-        fill_round_rect(dst, w, h, rect, 1.5, bgra(color));
     }
 
     fn write_ppm(name: &str, w: usize, h: usize, pixels: &[[u8; 4]]) {
@@ -6846,13 +6385,10 @@ demo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d  
         }
         let w = 1280usize;
         let h = 800usize;
-        let tokyo = crate::schemes::by_id("tokyo-night").unwrap();
-        let theme = Theme::from_scheme(&tokyo);
-        let canvas = mock_terminal(
-            &theme,
-            w - (RAIL_WIDTH + SIDEBAR_WIDTH) as usize,
-            h - BAR_HEIGHT as usize - STATUS_HEIGHT as usize,
-        );
+        let paper_scheme = crate::schemes::by_id("github-light").unwrap();
+        let theme = Theme::from_scheme(&paper_scheme);
+        let content = preview_content_rect(w, h);
+        let canvas = mock_terminal(&theme, content.width as usize, content.height as usize);
 
         let base = render_frame(&theme, w, h, &canvas, |_, _| {});
         write_ppm("01-main.ppm", w, h, &base);
@@ -6903,14 +6439,18 @@ demo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d  
         });
         write_ppm("09-help.ppm", w, h, &help);
 
-        let light = Theme::from_scheme(&crate::schemes::by_id("github-light").unwrap());
-        let light_canvas = mock_terminal(
-            &light,
-            w - (RAIL_WIDTH + SIDEBAR_WIDTH) as usize,
-            h - BAR_HEIGHT as usize - STATUS_HEIGHT as usize,
+        // One alternate terminal palette to show that the shell stays paper-white
+        // while a dark scheme only changes the terminal canvas.
+        let tokyo = crate::schemes::by_id("tokyo-night").unwrap();
+        let dark_theme = Theme::from_scheme(&tokyo);
+        let dark_content = preview_content_rect(w, h);
+        let dark_canvas = mock_terminal(
+            &dark_theme,
+            dark_content.width as usize,
+            dark_content.height as usize,
         );
-        let light_scene = render_frame(&light, w, h, &light_canvas, |_, _| {});
-        write_ppm("10-main-light.ppm", w, h, &light_scene);
+        let dark_scene = render_frame(&dark_theme, w, h, &dark_canvas, |_, _| {});
+        write_ppm("10-main-tokyo-night.ppm", w, h, &dark_scene);
 
         let connections_pal = mock_connections();
         let mut palette_state = PaletteState::new();
@@ -6928,11 +6468,6 @@ demo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d  
             let _ = palette_ui(ctx, &mut palette_search, &chips(), &connections_pal, &theme);
         });
         write_ppm("13-palette-search.ppm", w, h, &palette_search_scene);
-
-        let connections_scene = render_frame(&theme, w, h, &canvas, |_, sidebar| {
-            sidebar.page = SidebarPage::Connections;
-        });
-        write_ppm("14-connections.ppm", w, h, &connections_scene);
 
         let icon = icons::app_icon_rgba(&theme, 128);
         let mut data = b"P6\n128 128\n255\n".to_vec();

@@ -27,11 +27,9 @@ pub enum Icon {
     Keyboard,
     Alert,
     Info,
-    Refresh,
-    Sort,
     More,
-    ChevronDown,
-    Filter,
+    Shield,
+    Network,
 }
 
 /// Paint `icon` centred in `rect`, using at most a square of its short side.
@@ -155,65 +153,40 @@ pub fn paint(painter: &egui::Painter, rect: Rect, color: Color32, icon: Icon) {
             poly(&[(-0.66, -0.52), (0.66, -0.52), (0.66, 0.52), (-0.66, 0.52)]);
             line(&[(-0.18, -0.52), (-0.18, 0.52)]);
         }
-        Icon::Refresh => {
-            // an open ring with an arrow head on the upper right
-            let points: Vec<Pos2> = (0..=24)
-                .map(|i| {
-                    let a = -2.7 + i as f32 / 24.0 * 4.9;
-                    p(a.cos() * 0.5, a.sin() * 0.5)
-                })
-                .collect();
-            painter.add(Shape::line(points, stroke));
-            line(&[(0.2, -0.56), (0.56, -0.34), (0.28, -0.12)]);
-        }
-        Icon::Sort => {
-            line(&[(-0.3, 0.4), (-0.3, -0.36)]);
-            line(&[(-0.52, -0.14), (-0.3, -0.38), (-0.08, -0.14)]);
-            line(&[(0.3, -0.4), (0.3, 0.36)]);
-            line(&[(0.08, 0.14), (0.3, 0.38), (0.52, 0.14)]);
-        }
         Icon::More => {
             dot(-0.42, 0.0, 0.085);
             dot(0.0, 0.0, 0.085);
             dot(0.42, 0.0, 0.085);
         }
-        Icon::ChevronDown => {
-            line(&[(-0.42, -0.18), (0.0, 0.24), (0.42, -0.18)]);
+        Icon::Shield => {
+            // a plain shield with a small check, used for the active context
+            poly(&[
+                (0.0, -0.62),
+                (0.54, -0.4),
+                (0.5, 0.08),
+                (0.3, 0.4),
+                (0.0, 0.62),
+                (-0.3, 0.4),
+                (-0.5, 0.08),
+                (-0.54, -0.4),
+            ]);
+            line(&[(-0.22, 0.0), (-0.04, 0.2), (0.28, -0.18)]);
         }
-        Icon::Filter => {
-            // three sliders (the funnel/options glyph from the design)
-            for (y, knob) in [(-0.36, -0.2), (0.0, 0.25), (0.36, -0.05)] {
-                line(&[(-0.5, y), (0.5, y)]);
-                painter.circle_filled(p(knob, y), 0.13 * h, color);
-            }
+        Icon::Network => {
+            // a tiny globe for the API server endpoint
+            painter.circle_stroke(p(0.0, 0.0), 0.58 * h, stroke);
+            line(&[(-0.56, 0.0), (0.56, 0.0)]);
+            let points: Vec<Pos2> = (0..=24)
+                .map(|i| {
+                    let a = i as f32 / 24.0 * std::f32::consts::TAU;
+                    p(a.sin() * 0.27, -a.cos() * 0.58)
+                })
+                .collect();
+            painter.add(Shape::line(points, thin));
         }
     }
 }
 
-/// The app mark: a rounded accent tile with a prompt sign. Used in the tab strip
-/// header and as the source for the window icon.
-pub fn paint_logo(painter: &egui::Painter, rect: Rect, accent: Color32, on_accent: Color32) {
-    let radius = egui::CornerRadius::same((rect.width() * 0.24).round().clamp(4.0, 10.0) as u8);
-    painter.rect_filled(rect, radius, accent);
-    // a soft top highlight so the tile reads as a physical chip
-    let highlight = Rect::from_min_size(rect.min, egui::vec2(rect.width(), rect.height() * 0.5));
-    painter.rect_filled(
-        highlight,
-        egui::CornerRadius {
-            nw: radius.nw,
-            ne: radius.ne,
-            sw: 0,
-            se: 0,
-        },
-        Color32::from_white_alpha(18),
-    );
-    paint(
-        painter,
-        Rect::from_center_size(rect.center(), rect.size() * 0.7),
-        on_accent,
-        Icon::Terminal,
-    );
-}
 /// The application icon as RGBA pixels (for the taskbar / Alt+Tab), drawn from the
 /// same accent tile + prompt mark as the tab strip logo. No image asset needed.
 pub fn app_icon_rgba(theme: &crate::theme::Theme, size: usize) -> Vec<u8> {
