@@ -1,7 +1,7 @@
 //! The app's visual language: a quiet, light "paper" workspace that follows the
-//! wireframe in `docs/ui/`. Chrome is deliberately almost monochrome — warm paper
-//! panels, ink text, 1px rules — with a single blue accent borrowed from the
-//! reference (#1971C2) to mark the selected tab, session and connection.
+//! wireframe in `docs/ui/`. Chrome is deliberately monochrome — white paper, ink
+//! text (#17181A), 1px rules — and the old blue accent is now ink too: selected
+//! tab, session and connection are marked with a black outline instead.
 //!
 //! The terminal grid consumes `TermPalette` through its own canvas. The selected
 //! terminal scheme still owns that palette (the default is the light GitHub
@@ -75,10 +75,10 @@ fn rgb_of(color: Color32) -> [u8; 3] {
 }
 
 impl Theme {
-    /// The minimal-paper tokens from `docs/ui/kubeterm-简约版.svg`: a near-white
-    /// workspace, ink-black type, hairline borders and one blue accent (#1971C2).
-    /// The shell is always light; the selected terminal scheme still owns the
-    /// terminal canvas, foreground, cursor and ANSI palette.
+    /// The minimal-paper tokens from `docs/ui/kubeterm-简约版.svg`: a white
+    /// workspace, ink-black type, hairline borders and an ink accent (selected =
+    /// black outline). The shell is always light; the selected terminal scheme
+    /// still owns the terminal canvas, foreground, cursor and ANSI palette.
     pub fn from_scheme(scheme: &Scheme) -> Theme {
         let rgb8 = |r: u8, g: u8, b: u8| Color32::from_rgb(r, g, b);
         let accent = rgb8(0x17, 0x18, 0x1A);

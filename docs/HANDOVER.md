@@ -147,6 +147,12 @@ Windows Server 2016 上的 kubectl 客户端：终端优先，单进程多窗口
   - **追加回归（同一次 2016 测试）**：Ctrl+Shift+T 新建 local tab → Ctrl+Shift+D 分屏；拖分隔线（840→600）比例生效；Ctrl+Tab 回绕切 tab；`seq 1 80` + Shift+PgUp 翻一页；滚轮在侧栏不误滚终端；多窗口拖标签（拖出到桌面 → 新窗口 Sessions(1)，再拖回 tab 条 → 合并 Sessions(5)，源窗口关闭）；Alt+F4 退出（进程 0）→ 计划任务重启恢复 5 个 tab 与窗口状态。本机 `cargo test` 73 通过、`cargo check --target x86_64-pc-windows-msvc` 通过。
   - 测试脚本里注意：Windows PowerShell 5.1 读 UTF-8 无 BOM 的 .ps1 会把中文当 ANSI 读坏（用 `[char]0xXXXX` 构造中文字符）；WScript.SendKeys 打字母会被微软拼音当成拼音组合（egui TextEdit 里显示 `ku'be` preedit，属正常 IME，不是 bug；用剪贴板 Ctrl+V 测过滤）。
 
+- **按 `docs/ui/kubeterm-简约版.png` 线框再收口（2026-12-16，`47ed328`）**：用户把原线框再次发来，要求“按照这样极简风设计”。把上一版的暖纸+蓝 accent 改回线框的黑白细线极简：
+  - theme：`window_bg/surface #FFFFFF`、text `#17181A`、muted `#5E6166`、faint `#979B9F`、border `#DCDDD9`、border_strong `#9A9E98`、divider `#E1E2DE`、tab_active `#FFFFFF`；**accent 从 `#1971C2` 改成墨黑 `#17181A`**（选中=墨黑描边）；env 彩色徽章从连接卡片移除（`EnvKind/env_kind` 删除）。
+  - 侧栏 248px；section 标题 13px ink、计数 11.5；标题字标 `Kubeterm` 15.5 + `>_` 16 mono；tab 3px 方框 + 13px，active = 白底 + 墨黑描边 + 顶部 2px 墨线。
+  - Sessions 副标题改为 `Cluster: <server>`（按 chip.name 找 connection → `config::kubeconfig_details` 的 server），与线框/连接卡一致；本地会话仍 `local shell`。
+  - 2016 实机验证时遇到 `qwinsta` 显示 Session 2 = Disc、截图全透明（RDP 空转断开）：`tscon 2 /dest:console` 接回 console + Active 后截图恢复；另一次全屏白屏是 explorer 的 `ApplicationFrameWindow`(Edge 壳) 盖住，窗口枚举 + class name 定位。截图 `docs/screenshots/2026-12-16-minimal-wireframe-2016.png`。
+
 ## 已修过的坑（避免重踩）
 
 - 渲染必须走 `grid.display_iter()`；直接 `grid[Line(i)]` 忽略 scroll 偏移。注意 `display_iter()` 给的 `point.line` 是真实网格行（回滚区为负数），视口行 = `line + display_offset`；旧 `Terminal::snapshot` 直接把 line 当行号并丢掉负数行，导致滚轮/滚动条回滚后画面不对，已在 `4c03d50` 修正。

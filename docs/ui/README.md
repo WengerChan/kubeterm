@@ -10,8 +10,8 @@
 |---|---|
 | 标题栏 | 40px，左侧 `>_ Kubeterm` 字标，右侧自绘 caption；下方 1px 分隔线 |
 | 侧栏 | 236px 暖纸色 `#F7F7F5`，上行 Sessions，下行 Connections，底部固定 SETTINGS |
-| 会话 | 紧凑卡片（44px）：图标 + 名称 + namespace / local shell；当前会话只有 1px 蓝边 |
-| 连接 | 同样 44px 的卡片：K8S 图标 + 名称 + `Cluster: <server>`；选中项为蓝边；右侧可显示很轻的 PROD / STAGING / TESTING 提示 |
+| 会话 | 紧凑卡片（44px）：图标 + 名称 + `Cluster: <server>` / `local shell`；当前会话只有 1px 墨黑边 + 顶部 2px 墨线 |
+| 连接 | 同样 44px 的卡片：K8S 图标 + 名称 + `Cluster: <server>`；选中项为墨黑边。按简约版线框：无彩色 env 徽章 |
 | 工作区 | 白色终端；顶部 36px tab 条，底部 28px 状态条；没有 island padding/gutter |
 | 状态条 | 左侧 `K8S <version>` · context · API server；右侧 `Ln, Col` · `UTF-8`（分屏时多一个 `pane i/n`） |
 | 浮层 | 设置、新建标签、导入、日志、命令面板、快捷键仍保留，改成 6px 圆角的安静白纸弹窗 |
@@ -22,15 +22,15 @@
 
 | Token | 值 | 用途 |
 |---|---|---|
-| paper | `#F7F7F5` | 标题栏、侧栏、页面底 |
+| paper | `#FFFFFF` | 标题栏、侧栏、页面底 |
 | surface | `#FFFFFF` | 终端、tab 条、弹窗、卡片 |
-| ink | `#1E1E1E` | 主要文字 |
-| muted / faint | `#62666B` / `#92969B` | 次要与辅助信息 |
-| hairline / strong | `#E0E2DE` / `#C4C8C3` | 细线、卡片边、hover 边、侧栏分隔 |
-| accent | `#1971C2` | 当前 tab / session / connection、K8S 小图标、主按钮 |
-| accent soft | `#1971C2` @ 22/255 | 当前 tab / chip 的浅蓝底 |
+| ink | `#17181A` | 主要文字 |
+| muted / faint | `#5E6166` / `#979B9F` | 次要与辅助信息 |
+| hairline / strong | `#DCDDD9` / `#9A9E98` | 细线、卡片边、hover 边、侧栏分隔 |
+| accent (墨黑) | `#17181A` | 当前 tab / session / connection 的墨黑描边、active tab 顶部 2px 线、主按钮 |
+| accent soft | `#17181A` @ 22/255 | 当前 tab / chip 的浅墨底 |
 
-- 全局圆角：卡片、输入框、按钮、tab 为 4px；弹窗为 6px；终端区域为直角。
+- 全局圆角：输入框、按钮为 4px；tab 为 3px 方框；弹窗为 6px；终端区域为直角。
 - 字号：正文 13px，标题栏 14px，卡片名称 12.5px，辅助信息 10–11px。侧栏标题用 muted 的小号文字 + faint 的计数，不抢终端内容。
 - 不使用任何阴影作为主要层级；只有弹窗用很小、很淡的纸面投影。
 
@@ -72,6 +72,7 @@ KUBETERM_UI_PREVIEW=1 cargo test preview::render_ui_preview_when_asked -- --noca
 
 ## 6. 验证状态
 
-- 本机 `cargo test`：73 个测试全部通过；`cargo fmt` 已格式化。
+- 机 `cargo test`：73 个测试全部通过；`cargo fmt` 已格式化。
+- 2026-12-16 按线框再收口：白底 + 墨黑 accent（去掉蓝 accent / 彩色 env 徽章）、Sessions 副标题 `Cluster: <server>`、tab 方框 + 2px 顶部墨线、`>_ Kubeterm` 字标 15.5；Server 2016 实机截图 `docs/screenshots/2026-12-16-minimal-wireframe-2016.png`。
 - 本机 `KUBETERM_UI_PREVIEW=1 ...`：上述设计稿已重新生成。
 - **尚未**在 Server 2016 RDP 会话中做实机验证；这一版的真实窗口拖动、缩放、分屏与对话框仍需在 Windows 上复核。
