@@ -756,6 +756,17 @@ impl WindowState {
             .map_err(|error| format!("softbuffer surface: {error}"))?;
         let egui_ctx = egui::Context::default();
         let mut fonts = egui::FontDefinitions::default();
+        // UI sans (Noto Sans CJK SC, proportional) is the primary proportional font;
+        // the terminal's monospaced CJK stays in the Monospace family.
+        fonts.font_data.insert(
+            "ui".into(),
+            Arc::new(egui::FontData::from_static(crate::config::ui_font())),
+        );
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "ui".into());
         if let Some(cjk) = cjk.as_ref() {
             fonts.font_data.insert(
                 "cjk".into(),
@@ -875,13 +886,14 @@ impl WindowState {
         (logical * scale).round() as i32
     }
 
-    /// The terminal viewport: the terminal island minus its 36px tab strip, inset
-    /// from the window edge by the island gutter and above the status island.
-    fn content_rect(&self) -> Rect {
+    /// The terminal island's outer rectangle (tab strip + viewport), in physical
+    /// pixels: from the workspace left edge to the right window pad, from just
+    /// under the title bar to just above the workspace status island.
+    fn terminal_island_rect(&self) -> Rect {
         let size = self.window.inner_size();
         let scale = self.window.scale_factor() as f32;
         let left = self.sidebar_total_px().min(size.width as i32 - 80).max(0);
-        let top = ((CHROME_HEIGHT + GUTTER + TAB_ROW_HEIGHT) * scale).round() as i32;
+        let top = ((CHROME_HEIGHT + GUTTER) * scale).round() as i32;
         let right = (size.width as f32 - WINDOW_PAD * scale).round() as i32;
         let bottom =
             (size.height as f32 - (WINDOW_PAD + STATUS_HEIGHT + GUTTER) * scale).round() as i32;
@@ -890,6 +902,23 @@ impl WindowState {
             y: top,
             width: (right - left).max(1),
             height: (bottom - top).max(1),
+        }
+    }
+
+    /// The terminal viewport: the island minus its 36px tab strip, with the design
+    /// spec's 14px / 16px viewport padding so the first prompt is not glued to the
+    /// island edge.
+    fn content_rect(&self) -> Rect {
+        let scale = self.window.scale_factor() as f32;
+        let island = self.terminal_island_rect();
+        let pad_x = (16.0 * scale).round() as i32;
+        let pad_y = (14.0 * scale).round() as i32;
+        let tab_h = (TAB_ROW_HEIGHT * scale).round() as i32;
+        Rect {
+            x: island.x + pad_x,
+            y: island.y + tab_h + pad_y,
+            width: (island.width - 2 * pad_x).max(1),
+            height: (island.height - tab_h - 2 * pad_y).max(1),
         }
     }
 
@@ -1709,6 +1738,7 @@ impl WindowState {
         let resizable = !maximized;
 
         let content = self.content_rect();
+        let terminal_island = self.terminal_island_rect();
         let gap = self.splitter_px();
         let scrollbar_width = self.scrollbar_width();
         let scrollbar_margin = self.scrollbar_margin();
@@ -1801,6 +1831,18 @@ impl WindowState {
         let mut settings_close = false;
         let mut new_tab_choice: Option<Option<usize>> = None;
         let connections = config::load_connections();
+        // When a cluster tab is active, select its connection card by default so the
+        // sidebar shows the design's selected state after restore/startup.
+        if self.sidebar.selected_connection.is_none() {
+            if let Some(tab) = self.tabs.get(self.active) {
+                if let TabSource::Connection(connection) = &tab.source {
+                    if let Some(index) = connections.iter().position(|c| c.slug == connection.slug)
+                    {
+                        self.sidebar.selected_connection = Some(index);
+                    }
+                }
+            }
+        }
         let mut log_dialog = self.logs.take();
         let mut log_submit: Option<(usize, String, String, String)> = None;
         let mut log_reload: Option<(usize, String)> = None;
@@ -2100,13 +2142,6 @@ impl WindowState {
             }
         }
         // Round the terminal island's corners (the canvas itself is rectangular).
-        let island_top = ((CHROME_HEIGHT + GUTTER) * ppp).round() as i32;
-        let terminal_island = Rect {
-            x: content.x,
-            y: island_top,
-            width: content.width,
-            height: (content.y + content.height - island_top).max(1),
-        };
         mask_round_rect_corners(
             bytes,
             w,
@@ -5599,6 +5634,15 @@ fn paint_sidebar(
         theme.muted,
         Icon::Search,
     );
+    icons::paint(
+        &painter,
+        Rect::from_center_size(
+            Pos2::new(search.right() - 15.0, search.center().y),
+            Vec2::splat(13.0),
+        ),
+        theme.faint,
+        Icon::Filter,
+    );
     let hint = match sidebar.page {
         SidebarPage::Sessions => "过滤会话…",
         SidebarPage::Connections => "过滤连接... (Ctrl+F)",
@@ -6111,7 +6155,8 @@ fn paint_workspace_status(
     let limit = right_x - 10.0;
 
     // Left: green connected dot, then the three status fields.
-    let dot = info.color.unwrap_or(theme.green_fg);
+    // Design spec: connected dot #22C55E.
+    let dot = egui::Color32::from_rgb(0x22, 0xC5, 0x5E);
     painter.circle_filled(Pos2::new(rect.left() + 15.0, cy), 3.0, dot);
     let mut x = rect.left() + 24.0;
     let connected = info.context.clone().unwrap_or_else(|| info.name.clone());
@@ -6334,6 +6379,15 @@ mod preview {
         let ctx = egui::Context::default();
         let mut fonts = egui::FontDefinitions::default();
         fonts.font_data.insert(
+            "ui".into(),
+            Arc::new(egui::FontData::from_static(crate::config::ui_font())),
+        );
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "ui".into());
+        fonts.font_data.insert(
             "cjk".into(),
             Arc::new(egui::FontData::from_static(include_bytes!(
                 "../assets/NotoSansMonoCJKsc-Regular.otf"
@@ -6547,10 +6601,10 @@ demo-worker-01       \x1b[38;2;158;206;106mReady\x1b[0m    <none>          18d  
         mut extra: impl FnMut(&egui::Context, &mut SidebarState),
     ) -> Vec<[u8; 4]> {
         let mut bytes = vec![bgra(theme.window_bg); w * h];
-        let left = (WINDOW_PAD + RAIL_WIDTH + GUTTER + SIDEBAR_WIDTH + GUTTER) as i32;
-        let top = (CHROME_HEIGHT + GUTTER + TAB_ROW_HEIGHT) as i32;
-        let right = w as i32 - WINDOW_PAD as i32;
-        let bottom = h as i32 - (WINDOW_PAD + STATUS_HEIGHT + GUTTER) as i32;
+        let left = (WINDOW_PAD + RAIL_WIDTH + GUTTER + SIDEBAR_WIDTH + GUTTER + 16.0) as i32;
+        let top = (CHROME_HEIGHT + GUTTER + TAB_ROW_HEIGHT + 14.0) as i32;
+        let right = w as i32 - (WINDOW_PAD + 16.0) as i32;
+        let bottom = h as i32 - (WINDOW_PAD + STATUS_HEIGHT + GUTTER + 14.0) as i32;
         blit_pane(
             &mut bytes,
             w,

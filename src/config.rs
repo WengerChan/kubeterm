@@ -124,6 +124,13 @@ pub fn cjk_font() -> Option<Vec<u8>> {
     Some(bundled_font().to_vec())
 }
 
+/// The proportional UI font for egui chrome: Noto Sans CJK SC (GB2312 subset) so
+/// Chinese labels are sans-serif instead of falling back to the terminal's
+/// monospaced CJK font (docs/gemini_generated spec §2.2: UI sans + CJK fallback).
+pub fn ui_font() -> &'static [u8] {
+    include_bytes!("../assets/NotoSansCJKsc-Regular.otf")
+}
+
 /// The winpty pair sits beside the executable, like every other DLL the app ships.
 pub fn winpty_dll() -> PathBuf {
     exe_dir().join("winpty.dll")

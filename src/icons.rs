@@ -31,6 +31,7 @@ pub enum Icon {
     Sort,
     More,
     ChevronDown,
+    Filter,
 }
 
 /// Paint `icon` centred in `rect`, using at most a square of its short side.
@@ -178,6 +179,13 @@ pub fn paint(painter: &egui::Painter, rect: Rect, color: Color32, icon: Icon) {
         }
         Icon::ChevronDown => {
             line(&[(-0.42, -0.18), (0.0, 0.24), (0.42, -0.18)]);
+        }
+        Icon::Filter => {
+            // three sliders (the funnel/options glyph from the design)
+            for (y, knob) in [(-0.36, -0.2), (0.0, 0.25), (0.36, -0.05)] {
+                line(&[(-0.5, y), (0.5, y)]);
+                painter.circle_filled(p(knob, y), 0.13 * h, color);
+            }
         }
     }
 }
