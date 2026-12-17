@@ -1,0 +1,12 @@
+GNU GENERAL PUBLIC LICENSE Version 2 (GPLv2) — BusyBox-w32 Compliance Notice
+============================================================================
+
+KubeTerm bundles the unmodified Win32 UTF-8 executable `busybox64u.exe` (and
+its identical multi-call applet copy `assets/bin/tools/vi.exe`) from the
+busybox-w32 project as independent standalone executables invoked via child
+processes. KubeTerm does not statically link BusyBox source code.
+
+Corresponding Upstream Source:
+- Repository: https://github.com/rmyorston/busybox-w32
+- Official Releases & Source Tarballs: https://frippery.org/busybox/
+- Full GPLv2 License Text: https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt

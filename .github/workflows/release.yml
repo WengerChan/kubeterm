@@ -1,0 +1,62 @@
+name: Product Release (Windows x64)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  product:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Fetch bundled runtime assets
+        shell: pwsh
+        run: .\scripts\fetch-assets.ps1
+
+      - name: Provision bin/tools/vi.exe (FR-FIX-01)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "assets\bin\tools" | Out-Null
+          Copy-Item "assets\bin\busybox64u.exe" "assets\bin\tools\vi.exe" -Force
+
+      - name: Run unit tests & build zero-CGO Windows binaries
+        shell: pwsh
+        run: .\scripts\build.ps1
+
+      - name: Verify THIRD_PARTY_LICENSES compliance (FR-P2-03)
+        shell: pwsh
+        run: |
+          $required = @(
+            "THIRD_PARTY_LICENSES\NOTICE.txt",
+            "THIRD_PARTY_LICENSES\LICENSE-BUSYBOX-GPLv2.txt",
+            "THIRD_PARTY_LICENSES\LICENSE-CONPTY-MIT.txt",
+            "THIRD_PARTY_LICENSES\OFL-JetBrainsMono.txt"
+          )
+          foreach ($f in $required) {
+            if (-not (Test-Path $f)) {
+              throw "Missing required license file: $f"
+            }
+          }
+          if (-not (Test-Path "assets\bin\tools\vi.exe")) {
+            throw "Missing assets\bin\tools\vi.exe"
+          }
+
+      - name: Package dist/kubeterm-windows-amd64.zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "dist\kubeterm" | Out-Null
+          Copy-Item "kubeterm.exe", "kubeterm-m1.exe", "README.md" "dist\kubeterm\" -Force
+          Copy-Item "assets", "THIRD_PARTY_LICENSES" "dist\kubeterm\" -Recurse -Force
+          Compress-Archive -Path "dist\kubeterm\*" -DestinationPath "dist\kubeterm-windows-amd64.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kubeterm-windows-amd64
+          path: dist/kubeterm-windows-amd64.zip

@@ -1,0 +1,28 @@
+KubeTerm Third-Party Software Notices
+=====================================
+
+1. Microsoft Terminal ConPTY (conpty.dll, OpenConsole.exe)
+   - License: MIT License
+   - Source: https://github.com/microsoft/terminal
+
+2. busybox-w32 (busybox64u.exe)
+   - License: GNU General Public License v2.0 (GPLv2)
+   - Distribution Boundary: Distributed as an independent standalone executable
+     invoked as a separate child process. Not statically linked into KubeTerm.
+   - Corresponding Source Code: https://github.com/rmyorston/busybox-w32
+   - Official Binaries & Source Tarballs: https://frippery.org/busybox/
+   - See THIRD_PARTY_LICENSES/GPLv2-BusyBox.txt for GPLv2 compliance notice.
+
+3. JetBrains Mono (JetBrainsMono-Regular.ttf)
+   - License: SIL Open Font License 1.1 (OFL-1.1)
+   - Source: https://github.com/JetBrains/JetBrainsMono
+
+4. Noto Sans Mono CJK SC (NotoSansMonoCJKsc-Regular.otf)
+   - License: SIL Open Font License 1.1 (OFL-1.1)
+   - Source: https://github.com/notofonts/noto-cjk
+
+5. Go Modules
+   - golang.org/x/sys (BSD-3-Clause)
+   - golang.org/x/image (BSD-3-Clause)
+   - github.com/mattn/go-runewidth (MIT)
+   - gopkg.in/yaml.v3 (MIT / Apache-2.0)
